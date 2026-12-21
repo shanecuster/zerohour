@@ -309,6 +309,11 @@ fn main_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -
 fn setup_terminal() -> Result<Terminal<CrosstermBackend<Stdout>>> {
     enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen)?;
+
+    // Name the terminal tab "zerohour" so it's easy to find among other tabs.
+    // It lives here so only the full-screen app renames the tab, not `remind`.
+    execute!(stdout(), ratatui::crossterm::terminal::SetTitle("zerohour"))?;
+
     Ok(Terminal::new(CrosstermBackend::new(stdout()))?)
 }
 
