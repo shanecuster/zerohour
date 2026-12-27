@@ -23,6 +23,7 @@ pub mod banner;
 pub mod calendar;
 pub mod help;
 pub mod list;
+pub mod notes;
 pub mod reminders;
 pub mod settings;
 pub mod stats;

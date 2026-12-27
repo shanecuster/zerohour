@@ -24,7 +24,9 @@
 //!
 //! **Notes** (`N` cycles, saved in settings): *off* shows the selected item's note on one line
 //! above the key hints; *inline* shows a preview in each task row instead, between the title
-//! and the date, when there's room beside the titles.
+//! and the date, when there's room beside the titles; *detail* puts a panel with the selected
+//! item's whole note, date and repeat under the boxes (see `notes.rs`) on terminals 20+ rows
+//! tall.
 //!
 //! **Narrow mode** (under [`NARROW_WIDTH`] columns): the priority text, repeat label and date
 //! columns are dropped, countdowns get shorter ("3d"), and long titles end in `…`.
@@ -40,7 +42,7 @@ use zerohour_core::model::Priority;
 use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
 
-use super::{NARROW_WIDTH, banner, color, screen_block, truncate, width_u16};
+use super::{NARROW_WIDTH, banner, color, notes, screen_block, truncate, width_u16};
 use crate::app::{App, LayoutMode, NotesView};
 
 /// From this width up, an extra column shows the actual date ("Fri Dec 25").
@@ -63,20 +65,30 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let narrow = area.width < NARROW_WIDTH;
     let show_dates = area.width >= DATE_COLUMN_WIDTH;
 
-    // One line for notes of the selected item (if any), one line for the key hints; the two
-    // section boxes share what's left according to the layout mode.
-    let notes = app
-        .selected_item()
-        .and_then(|item| item.notes.clone())
-        .filter(|n| !n.is_empty())
-        // The inline view shows notes in the rows, so this line would only repeat them.
-        .filter(|_| app.notes_view != NotesView::Inline);
-    let notes_height = u16::from(notes.is_some());
     // The banner takes its rows first, when it's switched on and the screen has room.
     let banner_height = if app.show_banner && banner::fits(area.width, area.height, app.icon_mode) {
         banner::height(app.icon_mode)
     } else {
         0
+    };
+    // The notes detail panel, if it's switched on and the boxes keep enough rows. (The 1 is the
+    // key-hint line.)
+    let show_panel = app.notes_view == NotesView::Detail
+        && notes::fits(inner.height.saturating_sub(banner_height + 1));
+
+    // One line for the note of the selected item (if any), one line for the key hints; the two
+    // section boxes share what's left according to the layout mode.
+    let note_line = app
+        .selected_item()
+        .and_then(|item| item.notes.clone())
+        .filter(|n| !n.is_empty())
+        // The inline view shows notes in the rows, so this line would only repeat them.
+        // So would the panel; but where the panel doesn't fit, the line stands in for it.
+        .filter(|_| app.notes_view != NotesView::Inline && !show_panel);
+    let notes_height = if show_panel {
+        notes::HEIGHT
+    } else {
+        u16::from(note_line.is_some())
     };
     let sections_height = inner
         .height
@@ -87,7 +99,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         // the space; Tasks get everything else. (This is the original phase 1 layout.)
         LayoutMode::Fit => {
             let event_rows = app.events.len().max(1) as u16;
-            (event_rows + 2).clamp(3, (inner.height / 2).max(3))
+            // The panel makes the space to share a lot smaller, so take half of what's left.
+            let half = if show_panel {
+                sections_height / 2
+            } else {
+                inner.height / 2
+            };
+            (event_rows + 2).clamp(3, half.max(3))
         }
     };
 
@@ -113,8 +131,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     }
     draw_tasks(frame, tasks_area, app, narrow, show_dates);
     draw_events(frame, events_area, app, narrow, show_dates);
-    if let Some(notes) = notes {
-        let text = truncate(&format!(" notes: {notes}"), notes_area.width as usize);
+    if show_panel {
+        notes::draw(frame, notes_area, app);
+    }
+    if let Some(note) = note_line {
+        let text = truncate(&format!(" notes: {note}"), notes_area.width as usize);
         frame.render_widget(
             Paragraph::new(Span::styled(
                 text,
@@ -1012,6 +1033,83 @@ mod notes_tests {
         let rows = screen(&mut app, 100, 24);
         row_with(&rows, title);
         assert!(!rows.iter().any(|r| r.contains("Locker 12")));
+    }
+
+    #[test]
+    fn detail_shows_the_whole_note_date_and_repeat() {
+        for width in [50, 80, 120, 200] {
+            let mut app = app_with_notes(NotesView::Detail);
+            app.tasks[0].repeat = zerohour_core::model::RepeatRule::Weekly;
+            let rows = screen(&mut app, width, 24);
+            // The panel is the 7 rows above the key hints (row 22).
+            assert!(rows[15].contains("╭ Plan the meeting ─"), "{}", rows[15]);
+            assert!(rows[16].contains("Sun Oct 11 2026 · ↻ weekly"), "{width}");
+            // Joining the wrapped lines gives the note back (at 50 columns it needs a fifth
+            // line, so the panel ends it with "…").
+            let text = crate::ui::test_support::normalize(&rows[17..21].join(" "));
+            if width == 50 {
+                assert!(text.starts_with("Ask for the quiet") && text.ends_with('…'));
+            } else {
+                assert_eq!(text, LONG_NOTE);
+            }
+            assert!(!rows.iter().any(|r| r.contains("notes:")), "at {width}");
+        }
+    }
+
+    #[test]
+    fn detail_follows_the_selection_without_moving_the_lists() {
+        let mut app = app_with_notes(NotesView::Detail);
+        let first = screen(&mut app, 80, 24);
+        // A task without a note, then the event: same boxes above, new text in the panel.
+        app.selected = 1;
+        let no_note = screen(&mut app, 80, 24);
+        app.selected = 3;
+        let event = screen(&mut app, 80, 24);
+        assert!(no_note[15].contains("Water the plants"));
+        assert!(no_note[17].contains("No note"));
+        assert!(event[15].contains("Lake trip"));
+        assert!(event[16].contains("Wed Oct 28 2026"));
+        assert!(event[17].contains("Pack the boots"));
+        for rows in [&no_note, &event] {
+            assert_eq!(rows[..15], first[..15]);
+        }
+    }
+
+    #[test]
+    fn detail_on_a_short_terminal_looks_like_off() {
+        // 20 rows is the first height with the panel; below it, the one-line note is back.
+        let rows = screen(&mut app_with_notes(NotesView::Detail), 80, 20);
+        assert!(rows[11].contains("╭ Plan the meeting ─"), "{}", rows[11]);
+        for height in [10, 19] {
+            assert_eq!(
+                screen(&mut app_with_notes(NotesView::Detail), 80, height),
+                screen(&mut app_with_notes(NotesView::Off), 80, height)
+            );
+        }
+    }
+
+    #[test]
+    fn detail_leaves_both_boxes_room_in_either_layout() {
+        for layout in [LayoutMode::Split, LayoutMode::Fit] {
+            let mut app = app_with_notes(NotesView::Detail);
+            app.layout = layout;
+            // Many events: in the fit layout they must not squeeze the tasks out.
+            app.events = vec![app.events[0].clone(); 12];
+            let rows = screen(&mut app, 80, 20);
+            for title in ["Plan the", "Water the", "Pick up the", "Lake trip"] {
+                row_with(&rows, title);
+            }
+        }
+    }
+
+    #[test]
+    fn detail_with_nothing_selected_draws_an_empty_panel() {
+        let mut app = app_with_notes(NotesView::Detail);
+        app.tasks.clear();
+        app.events.clear();
+        let rows = screen(&mut app, 80, 24);
+        assert!(rows[15].contains("╭──"), "{}", rows[15]);
+        assert!(rows[22].contains("a add"));
     }
 
     #[test]
