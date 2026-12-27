@@ -71,7 +71,8 @@ pub enum UndoOutcome {
 ///
 /// Version 1 is the initial schema; version 2 adds the sync bookkeeping table; version 3 adds
 /// the optional due time; version 4 adds the desktop reminder log; version 5 (from an
-/// earlier test build) adds the stop marker and an unused column; version 6 adds end dates.
+/// earlier test build) adds the stop marker and an unused column; version 6 adds end dates;
+/// version 7 adds the location.
 /// NEVER edit an entry once released; add a new one instead.
 const MIGRATIONS: &[(i64, &str)] = &[
     (
@@ -177,13 +178,22 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ALTER TABLE items ADD COLUMN end_date TEXT;
     ",
     ),
+    (
+        7,
+        "
+    -- Where a task or event takes place, one line of free text (see Item::location). NULL =
+    -- no location. Purely additive: existing rows get NULL, and older builds never read it
+    -- (their statements name their columns).
+    ALTER TABLE items ADD COLUMN location TEXT;
+    ",
+    ),
 ];
 
 /// The column list for `items`, in the order [`item_from_row`] expects.
 /// Keeping it in one constant means SELECTs can't get out of sync with the row reader.
 pub(crate) const ITEM_COLUMNS: &str = "id, kind, title, notes, priority, date, repeat, keep_after_pass, \
                             completed_at, created_at, updated_at, deleted, due_time, \
-                            end_date, reminders_stopped_for";
+                            end_date, reminders_stopped_for, location";
 
 /// Well-known keys for the settings table, so typos become compile errors instead of bugs.
 pub mod settings_keys {
@@ -334,7 +344,7 @@ impl Db {
                               repeat = ?7, keep_after_pass = ?8, completed_at = ?9,
                               created_at = ?10, updated_at = ?11, deleted = ?12,
                               due_time = ?13, end_date = ?14,
-                              reminders_stopped_for = ?15
+                              reminders_stopped_for = ?15, location = ?16
              WHERE id = ?1",
             params![
                 item.id,
@@ -352,6 +362,7 @@ impl Db {
                 item.due_time.map(time_to_db),
                 item.end_date.map(date_to_db),
                 item.reminders_stopped_for.map(date_to_db),
+                item.location,
             ],
         )?;
         if changed == 0 {
@@ -793,7 +804,8 @@ fn write_item_on(conn: &Connection, item: &Item, verb: &str) -> Result<()> {
     conn.execute(
         &format!(
             "{verb} INTO items ({ITEM_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                     ?16)"
         ),
         params![
             item.id,
@@ -811,6 +823,7 @@ fn write_item_on(conn: &Connection, item: &Item, verb: &str) -> Result<()> {
             item.due_time.map(time_to_db),
             item.end_date.map(date_to_db),
             item.reminders_stopped_for.map(date_to_db),
+            item.location,
         ],
     )?;
     Ok(())
@@ -901,6 +914,7 @@ pub(crate) struct RawItem {
     due_time: Option<String>,
     end_date: Option<String>,
     reminders_stopped_for: Option<String>,
+    location: Option<String>,
 }
 
 impl RawItem {
@@ -925,6 +939,7 @@ impl RawItem {
             due_time: row.get(12)?,
             end_date: row.get(13)?,
             reminders_stopped_for: row.get(14)?,
+            location: row.get(15)?,
         })
     }
 
@@ -944,6 +959,7 @@ impl RawItem {
             id: self.id,
             title: self.title,
             notes: self.notes,
+            location: self.location,
             keep_after_pass: self.keep_after_pass,
             deleted: self.deleted,
             // `Option<&str>` → `Option<Result<NaiveDate>>` → `Result<Option<NaiveDate>>`:
@@ -1020,10 +1036,10 @@ mod tests {
     #[test]
     fn migrations_run_once_and_set_version() {
         let mut db = Db::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.schema_version().unwrap(), 7);
         // Running again must be a no-op (no "table already exists" error).
         db.migrate().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.schema_version().unwrap(), 7);
     }
 
     #[test]
@@ -1069,7 +1085,7 @@ mod tests {
 
         // Re-run initialization the way `Db::open` does on the next start.
         let db = Db::init(old.conn).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.schema_version().unwrap(), 7);
         assert_eq!(db.list_items().unwrap(), vec![task]);
         assert_eq!(db.list_completions().unwrap(), vec![completion]);
         assert_eq!(
@@ -1111,7 +1127,7 @@ mod tests {
         .unwrap();
 
         let db = Db::init(conn).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.schema_version().unwrap(), 7);
         let christmas = db.get_item("e1").unwrap().unwrap();
         assert_eq!(christmas.title, "Christmas");
         assert_eq!(christmas.date, Some(d(2026, 12, 25)));
@@ -1175,7 +1191,7 @@ mod tests {
     fn version_3_database_upgrades_adding_only_the_reminder_log_and_columns() {
         let (conn, task, completion) = version_3_database();
         let db = Db::init(conn).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.schema_version().unwrap(), 7);
         // Every existing row is untouched.
         assert_eq!(db.list_items().unwrap(), vec![task]);
         assert_eq!(db.list_completions().unwrap(), vec![completion]);
@@ -1235,9 +1251,9 @@ mod tests {
     }
 
     #[test]
-    fn version_5_database_upgrades_to_6_with_no_end_dates() {
+    fn version_5_database_upgrades_with_no_end_dates() {
         let db = Db::init(version_5_database()).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(db.schema_version().unwrap(), 7);
         let event = db.get_item("e1").unwrap().unwrap();
         // Every old field is untouched...
         assert_eq!(event.title, "Advent of Cyber");
@@ -1248,6 +1264,84 @@ mod tests {
         // ...the new one starts empty, and the old window (23) is simply not read.
         assert_eq!(event.end_date, None);
         assert_eq!(event.reminders_stopped_for, None);
+    }
+
+    /// A database exactly as the release before locations left it: migrations 1 to 6, with an
+    /// event that uses everything that release knew, a sync row and a setting.
+    fn version_6_database() -> Connection {
+        let conn = version_5_database();
+        // Continue from the version 5 database: run migration 6 the way that build did.
+        let (version, sql) = MIGRATIONS[5];
+        conn.execute_batch(sql).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            params![version, ts_to_db(now())],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "UPDATE items SET end_date = '2026-12-24', reminders_stopped_for = '2026-12-01';
+             INSERT INTO sync_docs VALUES ('item:e1', '3-abc', '2026-10-01T00:00:00.000Z');
+             INSERT INTO settings VALUES ('theme', 'Nord');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn version_6_database_upgrades_to_7_with_no_locations() {
+        let conn = version_6_database();
+        // Everything stored before the upgrade, column by column, as text.
+        let dump = |conn: &Connection| -> String {
+            conn.query_row(
+                "SELECT id || kind || title || notes || priority || date || repeat ||
+                        created_at || updated_at || deleted || end_date || reminders_stopped_for
+                 FROM items",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let before = dump(&conn);
+        let mut db = Db::init(conn).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 7);
+        // No old value changed, and the new field starts empty.
+        assert_eq!(dump(&db.conn), before);
+        let event = db.get_item("e1").unwrap().unwrap();
+        assert_eq!(event.location, None);
+        assert_eq!(event.end_date, Some(d(2026, 12, 24)));
+        // The upgrade isn't an edit: the item still counts as synced, so it isn't pushed.
+        assert!(item_version_synced(&db.conn, &event).unwrap());
+        assert_eq!(db.get_setting("theme").unwrap().as_deref(), Some("Nord"));
+        // Opening it again runs nothing twice (adding the same column again would fail).
+        db.migrate().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 7);
+    }
+
+    #[test]
+    fn location_round_trips_and_carries_to_the_next_instance() {
+        let mut db = Db::open_in_memory().unwrap();
+        let mut task = Item::new(Kind::Task, "Physio", now());
+        task.date = Some(d(2026, 10, 8));
+        task.repeat = RepeatRule::Weekly;
+        task.location = Some("Elm St office".into());
+        db.insert_item(&task).unwrap();
+        assert_eq!(db.get_item(&task.id).unwrap().unwrap(), task);
+
+        // An edit can change it...
+        task.location = Some("Oak Ave office".into());
+        db.update_item(&mut task, now()).unwrap();
+        assert_eq!(db.get_item(&task.id).unwrap().unwrap(), task);
+        // ...the next instance of a repeating task is at the same place...
+        let next = db
+            .complete_task(&task.id, noon(d(2026, 10, 8)), now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.location.as_deref(), Some("Oak Ave office"));
+        // ...and clearing it stores "no location" again.
+        let mut next = db.get_item(&next.id).unwrap().unwrap();
+        next.location = None;
+        db.update_item(&mut next, now()).unwrap();
+        assert_eq!(db.get_item(&next.id).unwrap().unwrap().location, None);
     }
 
     #[test]

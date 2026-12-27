@@ -943,3 +943,102 @@ choice is saved in this database as `notes_view`.
 - **Title:** Run only the notes view tests
   **Command:** `cargo test -p zerohour note` and `cargo test -p zerohour-core when_text`
   **When:** after changing the main screen's layout or the notes views.
+
+## Locations (done 2026-12-27)
+
+### What changed, in plain words
+
+Tasks and events have an optional *Location*: one line of text, like an office name, shown after the
+title in the list, in the detail panel and in reminders. This is version 0.2.0.
+
+| File | What it does |
+|---|---|
+| `core/src/db.rs` | Migration 7: the `location` column. |
+| `core/src/sync/doc.rs` | Document `v: 6`, only for items with a location. |
+| `core/src/sync/engine.rs` | `reset_after_format_change`: the one-time full comparison after an update. |
+| `core/src/form.rs` | `Field::Location`, just above Notes, and its 200-character limit. |
+| `core/src/view.rs` | `location_text`: the location as one tidy line, for both apps. |
+| `core/src/reminders.rs` | `Reminder::location` and `full_body`; `body` never names the place. |
+| `tui/src/ui/list.rs`, `notes.rs` | The location in the rows, the note line and the panel. |
+
+### Rules worth knowing
+
+- **The title comes first.** The location gets the space that's left, and is hidden under 8 columns
+  (unless it fits whole). In the inline notes view at most 24 columns of it count when placing the
+  previews.
+- **Sync:** only items with a location are `v: 6`. Clearing it takes an item back to its old version.
+- **Why the automatic reset:** an older build skips a document it can't read, and its checkpoint moves
+  past it. After the update nothing would fetch it again. So the format last synced with is saved as
+  `sync.doc_format`, and when it differs from the build's, the sync state is cleared once. It waits until
+  the server answers, because undo needs that state while offline.
+- **Update every device before using locations.** An older one keeps its old copy of an item that got a
+  location: date changes don't reach it, and its old reminder still fires.
+
+### Installing this version (migration 7)
+
+The reminder timer runs the installed zerohour every minute, so the real database is updated within a
+minute of installing. Close zerohour first, then:
+
+```bash
+systemctl --user stop zerohour-remind.timer
+sqlite3 ~/.local/share/zerohour/zerohour.db ".backup $HOME/zerohour-backups/zerohour-$(date +%Y%m%d-%H%M%S).db"
+cargo install --path tui --features sync   # leave out --features sync for a local-only build
+systemctl --user start zerohour-remind.timer
+```
+
+### Android (next, after this is merged and pushed)
+
+Re-pin core. `Field::Location` stops the build in `zerohour-ffi/src/form.rs` and then in
+`FormScreen.kt`; `set_text` in `form.rs` needs its own arm too, which the compiler does not notice (it
+ends in `_ => {}`). The schema test expects 7. Show `Reminder::location` in the notification, but not in
+its public lock-screen version (`body` is safe there).
+
+### Save to your personal notes
+
+- **Title:** Give a zerohour task or event a location
+  **Command:** `e` on the item → *Location* → `Enter`
+  **When:** several appointments have the same title, or you want the address in the reminder.
+
+- **Title:** Back up zerohour before installing a new version
+  **Command:** the four commands under "Installing this version" above
+  **When:** a new version changes the database (its changelog says "schema version").
+
+- **Title:** Run only the location and sync reset tests
+  **Command:** `cargo test location` and `cargo test --features sync -p zerohour-core reset`
+  **When:** after changing the form, the list or the sync engine.
+
+## Shared columns for tasks and events (done 2026-12-27)
+
+### What changed, in plain words
+
+On terminals of 100+ columns, the inline and detail notes views (`N`) show both lists in the same
+columns: Title, Location, Time, Notes. An event's countdown sits right under the tasks' due texts, and
+events show their notes too. From 140 columns there's a date column between Location and Time. The off
+view, and everything under 100 columns, didn't change.
+
+| File | What it does |
+|---|---|
+| `tui/src/ui/grid.rs` | New: measures all tasks and events, picks one set of column widths, and draws a row with them. `share` has the rules for when space is short. |
+| `tui/src/ui/list.rs` | Turns items into grid rows (`task_grid_item`, `event_grid_item`) and decides when the grid is used. |
+
+### Rules worth knowing
+
+- **Who gives way:** notes keep 15 columns. The location shrinks first (30 down to 8), then the title.
+- **The gap between columns** is 2 blanks, 3 from 140 columns and 4 from 180. It goes back to 2 before
+  any column has to give way (`preferred_gap` and `fitting_gap` in `grid.rs`).
+- **Titles** are shown whole as long as the notes keep 30 columns. Below that they're limited to 40.
+- **The widths come from all items,** also the ones scrolled off, so scrolling moves nothing. Adding or
+  finishing an item can: the time column is as wide as the longest time in either list.
+- **Left out in the grid:** the priority word (the icon shows it) and the events' repeat column (the
+  label follows the title). If no item has a location, that column is gone too.
+- **" …" inside a note preview** means the note has more lines; a "…" at the edge means it was cut.
+
+### Save to your personal notes
+
+- **Title:** Line up zerohour tasks and events in columns
+  **Command:** `N` until the status line says inline or detail, in a window of 100+ columns
+  **When:** you want to scan locations, times and notes of everything at once.
+
+- **Title:** Run only the column grid tests
+  **Command:** `cargo test -p zerohour grid`
+  **When:** after changing `grid.rs` or the main screen's layout.

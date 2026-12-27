@@ -28,6 +28,15 @@
 //! item's whole note, date and repeat under the boxes (see `notes.rs`) on terminals 20+ rows
 //! tall.
 //!
+//! **Location**: an item that has one shows it muted after its title, in both boxes and every
+//! notes view: "Doctor appointment · Elm St office". The title gets its space first; the
+//! location gets what's left, and is left out when that's too little to be useful.
+//!
+//! **Grid**: in the inline and detail views on terminals of [`GRID_WIDTH`]+ columns, both boxes
+//! share one set of columns instead (title, location, time, notes; see `grid.rs`), and events
+//! show their notes too. From 140 columns there's a date column as well. The priority is only
+//! the icon there, and an event's repeat label follows its title.
+//!
 //! **Narrow mode** (under [`NARROW_WIDTH`] columns): the priority text, repeat label and date
 //! columns are dropped, countdowns get shorter ("3d"), and long titles end in `…`.
 
@@ -37,23 +46,34 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Padding, Paragraph, Row, Table};
-use zerohour_core::icons::{Icon, priority_icon};
-use zerohour_core::model::Priority;
+use unicode_width::UnicodeWidthStr;
+use zerohour_core::icons::{Icon, IconMode, priority_icon};
+use zerohour_core::model::{Item, Priority};
 use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
 
+use super::grid::{GRID_WIDTH, Grid, GridItem};
 use super::{NARROW_WIDTH, banner, color, notes, screen_block, truncate, width_u16};
 use crate::app::{App, LayoutMode, NotesView};
 
-/// From this width up, an extra column shows the actual date ("Fri Dec 25").
+/// From this width up, an extra column shows the actual date ("Fri Dec 25"). The grid has
+/// its own, higher limit: [`super::grid::GRID_DATE_WIDTH`].
 const DATE_COLUMN_WIDTH: u16 = 90;
 /// Width of the date column: "Thu Oct 08" (this year) or "Oct 07 2027" (other years).
-const DATE_WIDTH: u16 = 11;
+pub(super) const DATE_WIDTH: u16 = 11;
 /// Ratatui's default gap between table columns.
 const COLUMN_SPACING: u16 = 1;
 /// The narrowest useful note preview. With less room than this the column is left out: a few
 /// letters and a "…" would only be clutter.
 const MIN_PREVIEW_WIDTH: usize = 15;
+/// What goes between a title and its location.
+const LOCATION_SEPARATOR: &str = " · ";
+/// The least room a location is shortened into ("Elm St …"). With less, it's only shown if it
+/// fits whole ("Gym").
+const MIN_LOCATION_WIDTH: usize = 8;
+/// The most columns of a location that count when the inline view works out where the note
+/// previews start, so one long address can't push every preview off the screen.
+const MAX_COUNTED_LOCATION: usize = 24;
 
 /// Draws the main screen into `area`.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -80,8 +100,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     // section boxes share what's left according to the layout mode.
     let note_line = app
         .selected_item()
-        .and_then(|item| item.notes.clone())
-        .filter(|n| !n.is_empty())
+        .and_then(note_line_text)
         // The inline view shows notes in the rows, so this line would only repeat them.
         // So would the panel; but where the panel doesn't fit, the line stands in for it.
         .filter(|_| app.notes_view != NotesView::Inline && !show_panel);
@@ -129,13 +148,20 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     if banner_height > 0 {
         banner::draw(frame, banner_area, app);
     }
-    draw_tasks(frame, tasks_area, app, narrow, show_dates);
-    draw_events(frame, events_area, app, narrow, show_dates);
+    // On a wide terminal the inline and detail views put both lists in one grid, notes included,
+    // so switching between those two moves no column. `unzip` splits the pair into two
+    // `Option`s: both `Some` with the grid, both `None` without it.
+    let use_grid = app.notes_view != NotesView::Off && area.width >= GRID_WIDTH;
+    let (task_grid, event_grid) = use_grid
+        .then(|| grid_rows(app, inner.width, area.width))
+        .unzip();
+    draw_tasks(frame, tasks_area, app, narrow, show_dates, task_grid);
+    draw_events(frame, events_area, app, narrow, show_dates, event_grid);
     if show_panel {
         notes::draw(frame, notes_area, app);
     }
-    if let Some(note) = note_line {
-        let text = truncate(&format!(" notes: {note}"), notes_area.width as usize);
+    if let Some(text) = note_line {
+        let text = truncate(&text, notes_area.width as usize);
         frame.render_widget(
             Paragraph::new(Span::styled(
                 text,
@@ -147,6 +173,56 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         );
     }
     draw_footer(frame, footer_area, app.theme, narrow);
+}
+
+/// The line above the key hints for the selected item: " notes: …", with the location in front
+/// if it has one (" Elm St office · notes: …"), or just the location. `None` if it has
+/// neither, so the line takes no space.
+fn note_line_text(item: &Item) -> Option<String> {
+    let note = item.notes.as_deref().filter(|n| !n.is_empty());
+    match (view::location_text(item), note) {
+        (Some(location), Some(note)) => {
+            Some(format!(" {location}{LOCATION_SEPARATOR}notes: {note}"))
+        }
+        (Some(location), None) => Some(format!(" {location}")),
+        (None, Some(note)) => Some(format!(" notes: {note}")),
+        (None, None) => None,
+    }
+}
+
+/// The title cell of a row, `width` columns wide: the title, then the item's location in the
+/// theme's muted color if there's room for it.
+///
+/// The title is never shortened for the location: it's cut only where it wouldn't have fitted
+/// by itself, and then no room is left and the location isn't shown.
+fn title_cell(
+    title: &str,
+    title_style: Style,
+    item: &Item,
+    width: usize,
+    theme: &Theme,
+) -> Cell<'static> {
+    let mut spans = vec![Span::styled(truncate(title, width), title_style)];
+    if let Some(location) = view::location_text(item) {
+        // `saturating_sub` stops at 0 instead of going below it (which `usize` can't).
+        let room = width.saturating_sub(title.width() + LOCATION_SEPARATOR.width());
+        if room >= MIN_LOCATION_WIDTH || location.width() <= room {
+            spans.push(Span::styled(
+                format!("{LOCATION_SEPARATOR}{}", truncate(&location, room)),
+                Style::new().fg(color(theme.muted)),
+            ));
+        }
+    }
+    Cell::from(Line::from(spans))
+}
+
+/// How many columns a row's title and location want in the inline notes view: the whole title,
+/// and up to [`MAX_COUNTED_LOCATION`] columns of the location.
+fn wanted_title_width(title: &str, item: &Item) -> usize {
+    let location = view::location_text(item).map_or(0, |location| {
+        LOCATION_SEPARATOR.width() + location.width().min(MAX_COUNTED_LOCATION)
+    });
+    title.width() + location
 }
 
 /// Split layout: divides `height` lines into (tasks, events) halves. An odd line goes to Tasks.
@@ -183,8 +259,80 @@ fn section_block<'a>(
         .padding(Padding::horizontal(1))
 }
 
-/// The Tasks section.
-fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_dates: bool) {
+/// One list's rows laid out in the shared grid, with the column widths to draw them in.
+struct GridRows {
+    /// One table row per item.
+    rows: Vec<Row<'static>>,
+    /// The column widths; the same in both lists.
+    constraints: Vec<Constraint>,
+}
+
+/// Lays out both lists in one grid, for section boxes `box_width` columns wide, with or without
+/// a date column. Returns the tasks' rows and the events' rows.
+fn grid_rows(app: &App, box_width: u16, terminal_width: u16) -> (GridRows, GridRows) {
+    let tasks: Vec<GridItem> = app.tasks.iter().map(|t| task_grid_item(t, app)).collect();
+    let events: Vec<GridItem> = app.events.iter().map(|e| event_grid_item(e, app)).collect();
+    let grid = Grid::new(row_width(box_width), terminal_width, &tasks, &events);
+    // `into_iter` hands over the items themselves, so `row` can move their texts into cells.
+    let lay_out = |items: Vec<GridItem>| GridRows {
+        rows: items
+            .into_iter()
+            .map(|item| grid.row(item, app.theme))
+            .collect(),
+        constraints: grid.constraints(),
+    };
+    (lay_out(tasks), lay_out(events))
+}
+
+/// A task's texts and colors for the grid.
+fn task_grid_item(task: &Item, app: &App) -> GridItem {
+    let (theme, mode) = (app.theme, app.icon_mode);
+    let title_color = color(theme.slot(view::task_title_slot(task, app.now)));
+    let prio_color = priority_color(task.priority, theme);
+    // The grid is never used in narrow mode, so the due text is always the full one.
+    let due = view::due_label(task, app.now, false, mode, app.time_format);
+    GridItem {
+        marker: icon_span(Icon::Task, mode, color(theme.task)),
+        mark: icon_span(priority_icon(task.priority), mode, prio_color),
+        title: Span::styled(view::task_title(task, mode), Style::new().fg(title_color)),
+        repeat: String::new(),
+        location: view::location_text(task).unwrap_or_default(),
+        date: view::date_text(task.date, app.today),
+        time: label_span(due, theme),
+        note: view::note_preview(task),
+    }
+}
+
+/// An event's texts and colors for the grid.
+fn event_grid_item(row: &EventRow, app: &App) -> GridItem {
+    let (theme, mode) = (app.theme, app.icon_mode);
+    // The bell or crossed-out bell of an event with daily reminders. Other events leave the
+    // cell empty: the tasks have their priority icon there, so the column is always needed.
+    let mark = match view::reminder_mark(&row.item, app.today) {
+        Some((icon, slot)) => icon_span(icon, mode, color(theme.slot(slot))),
+        None => Span::raw(""),
+    };
+    GridItem {
+        marker: icon_span(Icon::Event, mode, color(theme.event)),
+        mark,
+        title: Span::styled(row.item.title.clone(), Style::new().fg(color(theme.fg))),
+        repeat: view::repeat_text(&row.item, mode),
+        location: view::location_text(&row.item).unwrap_or_default(),
+        date: view::date_text(row.target, app.today),
+        time: label_span(view::event_label(row, false), theme),
+        note: view::note_preview(&row.item),
+    }
+}
+
+/// The Tasks section. With `grid` it draws those rows; without, it lays out its own.
+fn draw_tasks(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    narrow: bool,
+    show_dates: bool,
+    grid: Option<GridRows>,
+) {
     let theme = app.theme;
     let mode = app.icon_mode;
     let today = app.today;
@@ -205,6 +353,15 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
         ))
         .block(block);
         frame.render_widget(hint, area);
+        return;
+    }
+
+    // Select a row in this table only if the selection is inside the Tasks section.
+    let selected = (app.selected < app.tasks.len()).then_some(app.selected);
+    app.task_table.select(selected);
+    if let Some(GridRows { rows, constraints }) = grid {
+        let table = section_table(rows, constraints, block, theme);
+        frame.render_stateful_widget(table, area, &mut app.task_table);
         return;
     }
 
@@ -242,7 +399,8 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
     let mut flexible_index = 2;
 
     // Inline notes: split the title's space into a title column just wide enough for the
-    // longest title (so no title is ever cut to make room) and a preview column with the rest.
+    // longest title and its location (so no title is ever cut to make room) and a preview
+    // column with the rest.
     // Every row uses the same split, so the previews start in one fixed column.
     let previews: Vec<Option<String>> = app.tasks.iter().map(view::note_preview).collect();
     let mut preview_w = None;
@@ -250,14 +408,16 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
         let longest_title = app
             .tasks
             .iter()
-            .map(|task| width_u16(&view::task_title(task, mode)))
+            .map(|task| wanted_title_width(&view::task_title(task, mode), task))
             .max()
             .unwrap_or(0);
-        preview_w = preview_width(title_w, usize::from(longest_title));
+        preview_w = preview_width(title_w, longest_title);
         if preview_w.is_some() {
             // The title becomes a fixed column, and the preview after it the flexible one.
-            title_w = usize::from(longest_title);
-            fixed.insert(2, longest_title);
+            // It fits in the terminal's width (a u16), or there would be no preview, so the
+            // conversion can't actually fail.
+            title_w = longest_title;
+            fixed.insert(2, u16::try_from(longest_title).unwrap_or(u16::MAX));
             flexible_index = 3;
         }
     }
@@ -274,52 +434,46 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
             let title = view::task_title(task, mode);
             // Overdue titles turn red (core decides: `Danger`, else normal text).
             let title_style = Style::new().fg(color(theme.slot(view::task_title_slot(task, now))));
-            let prio_style = Style::new().fg(priority_color(task.priority, theme));
+            let prio_color = priority_color(task.priority, theme);
 
             let mut cells = vec![
-                Cell::from(Span::styled(
-                    Icon::Task.get(mode),
-                    Style::new().fg(color(theme.task)),
-                )),
-                Cell::from(Span::styled(
-                    priority_icon(task.priority).get(mode),
-                    prio_style,
-                )),
-                Cell::from(Span::styled(truncate(&title, title_w), title_style)),
+                Cell::from(icon_span(Icon::Task, mode, color(theme.task))),
+                Cell::from(icon_span(priority_icon(task.priority), mode, prio_color)),
+                title_cell(&title, title_style, task, title_w, theme),
             ];
             if let Some(width) = preview_w {
                 // A task without a note gets an empty cell, which keeps the columns lined up.
                 // The leading space sets the preview apart from the longest title.
                 let text = preview.map(|p| format!(" {}", truncate(&p, width)));
-                cells.push(Cell::from(Span::styled(
-                    text.unwrap_or_default(),
-                    Style::new().fg(color(theme.muted)),
-                )));
+                cells.push(Cell::from(muted_span(text.unwrap_or_default(), theme)));
             }
             if show_dates {
                 cells.push(date_cell(task.date, today, theme));
             }
-            let due_style = label_style(&due, theme);
-            cells.push(Cell::from(Span::styled(due.text, due_style)));
+            cells.push(Cell::from(label_span(due, theme)));
             if !narrow {
-                cells.push(Cell::from(Span::styled(task.priority.label(), prio_style)));
+                cells.push(Cell::from(Span::styled(
+                    task.priority.label(),
+                    Style::new().fg(prio_color),
+                )));
             }
             Row::new(cells)
         })
         .collect();
 
-    // Select a row in this table only if the selection is inside the Tasks section.
-    let selected = (app.selected < app.tasks.len()).then_some(app.selected);
-    app.task_table.select(selected);
-    let table = Table::new(rows, constraints(&fixed, flexible_index))
-        .block(block)
-        .column_spacing(COLUMN_SPACING)
-        .row_highlight_style(selection_style(theme));
+    let table = section_table(rows, constraints(&fixed, flexible_index), block, theme);
     frame.render_stateful_widget(table, area, &mut app.task_table);
 }
 
-/// The Events section.
-fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_dates: bool) {
+/// The Events section. With `grid` it draws those rows; without, it lays out its own.
+fn draw_events(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    narrow: bool,
+    show_dates: bool,
+    grid: Option<GridRows>,
+) {
     let theme = app.theme;
     let mode = app.icon_mode;
     let block = section_block(
@@ -337,6 +491,14 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
         ))
         .block(block);
         frame.render_widget(hint, area);
+        return;
+    }
+
+    let selected = app.selected.checked_sub(app.tasks.len());
+    app.event_table.select(selected);
+    if let Some(GridRows { rows, constraints }) = grid {
+        let table = section_table(rows, constraints, block, theme);
+        frame.render_stateful_widget(table, area, &mut app.event_table);
         return;
     }
 
@@ -376,46 +538,36 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
         .map(|(row, mark): (&EventRow, &Option<(Icon, Slot)>)| {
             // "20 days", or "19 days left" / "last day!" while the event's range runs.
             let countdown = view::event_label(row, narrow);
-            let count_style = label_style(&countdown, theme);
-            let mut cells = vec![Cell::from(Span::styled(
-                Icon::Event.get(mode),
-                Style::new().fg(color(theme.event)),
-            ))];
+            let mut cells = vec![Cell::from(icon_span(Icon::Event, mode, color(theme.event)))];
             if show_marks {
                 // An empty cell for events without daily reminders keeps the columns aligned.
                 cells.push(match mark {
-                    Some((icon, slot)) => Cell::from(Span::styled(
-                        icon.get(mode),
-                        Style::new().fg(color(theme.slot(*slot))),
-                    )),
+                    Some((icon, slot)) => {
+                        Cell::from(icon_span(*icon, mode, color(theme.slot(*slot))))
+                    }
                     None => Cell::from(""),
                 });
             }
-            cells.push(Cell::from(Span::styled(
-                truncate(&row.item.title, title_w),
+            cells.push(title_cell(
+                &row.item.title,
                 Style::new().fg(color(theme.fg)),
-            )));
+                &row.item,
+                title_w,
+                theme,
+            ));
             if show_dates {
                 cells.push(date_cell(row.target, app.today, theme));
             }
-            cells.push(Cell::from(Span::styled(countdown.text, count_style)));
+            cells.push(Cell::from(label_span(countdown, theme)));
             if !narrow {
                 let repeat = view::repeat_text(&row.item, mode);
-                cells.push(Cell::from(Span::styled(
-                    repeat,
-                    Style::new().fg(color(theme.muted)),
-                )));
+                cells.push(Cell::from(muted_span(repeat, theme)));
             }
             Row::new(cells)
         })
         .collect();
 
-    let selected = app.selected.checked_sub(app.tasks.len());
-    app.event_table.select(selected);
-    let table = Table::new(rows, constraints(&fixed, title_index))
-        .block(block)
-        .column_spacing(COLUMN_SPACING)
-        .row_highlight_style(selection_style(theme));
+    let table = section_table(rows, constraints(&fixed, title_index), block, theme);
     frame.render_stateful_widget(table, area, &mut app.event_table);
 }
 
@@ -428,6 +580,38 @@ fn preview_width(available: usize, longest_title: usize) -> Option<usize> {
     // `?` then returns that `None`: the titles alone already fill the column.
     let room = available.checked_sub(longest_title + usize::from(COLUMN_SPACING) + 1)?;
     (room >= MIN_PREVIEW_WIDTH).then_some(room)
+}
+
+/// The table both sections are drawn with, so their spacing and selection look the same.
+///
+/// `'a` is a lifetime: the table holds the block, which borrows its title, so the table can't
+/// outlive that text.
+fn section_table<'a>(
+    rows: Vec<Row<'a>>,
+    constraints: Vec<Constraint>,
+    block: Block<'a>,
+    theme: &Theme,
+) -> Table<'a> {
+    Table::new(rows, constraints)
+        .block(block)
+        .column_spacing(COLUMN_SPACING)
+        .row_highlight_style(selection_style(theme))
+}
+
+/// An icon from the icon table, in the given color.
+fn icon_span(icon: Icon, mode: IconMode, color: Color) -> Span<'static> {
+    Span::styled(icon.get(mode), Style::new().fg(color))
+}
+
+/// Secondary text (a date, a repeat label, a note preview) in the theme's muted color.
+fn muted_span(text: String, theme: &Theme) -> Span<'static> {
+    Span::styled(text, Style::new().fg(color(theme.muted)))
+}
+
+/// A core [`Label`] (the due text or the countdown) in its color and weight.
+fn label_span(label: Label, theme: &Theme) -> Span<'static> {
+    let style = label_style(&label, theme);
+    Span::styled(label.text, style)
 }
 
 /// Column constraints: the fixed widths, with one flexible column (the title, or the inline
@@ -456,9 +640,14 @@ fn due_column_width(longest: u16, narrow: bool) -> u16 {
 /// How many columns the title gets: the box's inner width minus the fixed columns and the
 /// gaps between all columns. We need the number to know where to put the `…`.
 fn title_width(area: Rect, fixed: &[u16]) -> usize {
-    let inner = area.width.saturating_sub(4); // left + right border and padding
     let gaps = COLUMN_SPACING * fixed.len() as u16; // fixed columns + title = len + 1 columns
-    inner.saturating_sub(fixed.iter().sum::<u16>() + gaps) as usize
+    row_width(area.width).saturating_sub(usize::from(fixed.iter().sum::<u16>() + gaps))
+}
+
+/// The columns a row has in a section box `box_width` wide: minus the left and right borders
+/// and padding.
+fn row_width(box_width: u16) -> usize {
+    usize::from(box_width.saturating_sub(4))
 }
 
 /// The background/bold style of the selected row.
@@ -477,10 +666,7 @@ fn priority_color(priority: Priority, theme: &Theme) -> Color {
 /// A muted date cell (empty if no date). The text comes from core's [`view::date_text`]:
 /// the weekday for dates this year, the year instead for other years.
 fn date_cell<'a>(date: Option<NaiveDate>, today: NaiveDate, theme: &Theme) -> Cell<'a> {
-    Cell::from(Span::styled(
-        view::date_text(date, today),
-        Style::new().fg(color(theme.muted)),
-    ))
+    Cell::from(muted_span(view::date_text(date, today), theme))
 }
 
 /// Turns a core [`Label`]'s slot and weight into a ratatui style in the current theme.
@@ -575,8 +761,7 @@ mod column_tests {
     use ratatui::backend::TestBackend;
     use zerohour_core::clock::TimeFormat;
     use zerohour_core::db::{Db, settings_keys};
-    use zerohour_core::icons::IconMode;
-    use zerohour_core::model::{Item, Kind};
+    use zerohour_core::model::Kind;
 
     /// "Now" for these tests: Fri Oct 9 2026, 00:30 local, so the labels are predictable.
     fn now() -> NaiveDateTime {
@@ -891,7 +1076,7 @@ mod notes_tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use zerohour_core::db::{Db, settings_keys};
-    use zerohour_core::model::{Item, Kind};
+    use zerohour_core::model::Kind;
 
     /// The first task's note, long enough to be cut at every width tested.
     const LONG_NOTE: &str = "Ask for the quiet room at the back, bring the signed form and \
@@ -927,6 +1112,16 @@ mod notes_tests {
         app.now = today().and_hms_opt(9, 0, 0).unwrap();
         app.refresh().unwrap();
         app
+    }
+
+    /// The terminal widths to check the original row layout at in the given view. The inline and
+    /// detail views are only checked below 100 columns, where they keep that layout; the off
+    /// view keeps it at every width.
+    fn row_layout_widths(view: NotesView) -> &'static [u16] {
+        match view {
+            NotesView::Off => &[50, 60, 80, 99, 120, 200],
+            NotesView::Inline | NotesView::Detail => &[50, 60, 80, 99],
+        }
     }
 
     /// Draws the main screen and returns its rows as text.
@@ -988,7 +1183,7 @@ mod notes_tests {
 
     #[test]
     fn inline_previews_start_in_one_column_between_title_and_date() {
-        for width in [80, 120, 200] {
+        for width in [80, 99] {
             let rows = screen(&mut app_with_notes(NotesView::Inline), width, 24);
             let long = row_with(&rows, "Plan the meeting");
             let short = row_with(&rows, "Pick up the parcel");
@@ -1002,7 +1197,7 @@ mod notes_tests {
 
     #[test]
     fn inline_leaves_tasks_without_a_note_and_every_other_column_alone() {
-        for width in [80, 120, 200] {
+        for width in [80, 99] {
             let off = screen(&mut app_with_notes(NotesView::Off), width, 24);
             let inline = screen(&mut app_with_notes(NotesView::Inline), width, 24);
             // The row without a note is the same in both, character for character.
@@ -1030,7 +1225,7 @@ mod notes_tests {
         let mut app = app_with_notes(NotesView::Inline);
         let title = "A long title that needs nearly all of the row";
         app.tasks[1].title = title.to_string();
-        let rows = screen(&mut app, 100, 24);
+        let rows = screen(&mut app, 99, 24);
         row_with(&rows, title);
         assert!(!rows.iter().any(|r| r.contains("Locker 12")));
     }
@@ -1121,7 +1316,375 @@ mod notes_tests {
             }
             app
         });
-        let [off, inline] = views.each_mut().map(|app| screen(app, 120, 24));
+        let [off, inline] = views.each_mut().map(|app| screen(app, 99, 24));
         assert_eq!(off, inline);
+    }
+
+    /// Three appointments with the same title at different places, one of them an event.
+    fn app_with_locations(notes_view: NotesView) -> App {
+        let mut app = app_with_notes(notes_view);
+        let places = ["Elm St office", "Oak Ave office, 2nd floor, room 210"];
+        for (task, place) in app.tasks.iter_mut().zip(places) {
+            task.title = "Doctor appointment".into();
+            task.location = Some(place.into());
+        }
+        app.events[0].item.title = "Doctor appointment".into();
+        app.events[0].item.location = Some("Main hospital".into());
+        app
+    }
+
+    #[test]
+    fn the_location_follows_the_title_in_every_notes_view_and_width() {
+        for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
+            // Not at 60: just above narrow mode the wide columns leave the least room for the
+            // title, so even the short location here is cut or left out.
+            for &width in row_layout_widths(view).iter().filter(|&&w| w != 60) {
+                let rows = screen(&mut app_with_locations(view), width, 24);
+                let context = format!("{view:?} at {width}:\n{}", rows.join("\n"));
+                for place in ["Elm St office", "Oak Ave", "Main hospital"] {
+                    let text = format!("Doctor appointment · {place}");
+                    assert!(rows.iter().any(|r| r.contains(&text)), "{text:?} {context}");
+                }
+                // The long one is cut with "…" where it doesn't fit, before the due text.
+                let long = row_with(&rows, "· Oak Ave");
+                let whole = long.contains("Oak Ave office, 2nd floor, room 210");
+                assert!(whole || long.contains('…'), "{context}");
+                assert!(
+                    long.contains("4d"),
+                    "the due text is still there: {context}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_location_never_costs_a_title_or_moves_a_column() {
+        for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
+            for &width in row_layout_widths(view) {
+                let mut plain = app_with_locations(view);
+                for task in &mut plain.tasks {
+                    task.location = None;
+                }
+                let plain = screen(&mut plain, width, 24);
+                let with = screen(&mut app_with_locations(view), width, 24);
+                // The third task has no location: its title and due text stay where they are.
+                let (a, b) = (
+                    row_with(&plain, "Pick up the parcel"),
+                    row_with(&with, "Pick up the parcel"),
+                );
+                assert_eq!(column(a, "5d"), column(b, "5d"), "{view:?} at {width}");
+            }
+        }
+        // A title that fills the column is shown whole, without its location.
+        let mut app = app_with_locations(NotesView::Off);
+        let title = "x".repeat(34); // exactly the title column at 50 columns
+        app.tasks[0].title = title.clone();
+        let rows = screen(&mut app, 50, 24);
+        assert!(row_with(&rows, &title).contains("3d"));
+        assert!(!row_with(&rows, &title).contains('·'));
+    }
+
+    #[test]
+    fn a_location_needs_useful_room_unless_it_fits_whole() {
+        let shown = |title_len: usize, location: &str| {
+            let mut app = app_with_locations(NotesView::Off);
+            app.tasks[0].title = "x".repeat(title_len);
+            app.tasks[0].location = Some(location.into());
+            // The title column is 34 wide at 50 columns.
+            row_with(&screen(&mut app, 50, 24), "xxx").to_string()
+        };
+        // 34 - 23 - 3 = 8 columns left: shortened into them. One less: left out.
+        assert!(shown(23, "Elm St office").contains("· Elm St …"));
+        assert!(!shown(24, "Elm St office").contains('·'));
+        // A short one still shows when all of it fits.
+        assert!(shown(28, "Gym").contains("· Gym"));
+        assert!(!shown(29, "Gym").contains('·'));
+    }
+
+    #[test]
+    fn inline_previews_start_after_the_locations_and_a_long_one_counts_only_partly() {
+        let mut app = app_with_locations(NotesView::Inline);
+        // Short titles, so the counted 24 columns still leave a preview at 99 columns.
+        app.tasks[0].title = "Doctor".into();
+        app.tasks[1].title = "Doctor".into();
+        app.tasks[1].location = Some("a very long address ".repeat(8));
+        let rows = screen(&mut app, 99, 24);
+        let long = row_with(&rows, "a very long");
+        let noted = row_with(&rows, "Elm St office");
+        // 6 for the title, 3 for the separator, 24 counted, then the usual 2 blanks.
+        let start = column(noted, "Doctor") + 6 + 3 + 24 + 2;
+        assert_eq!(column(noted, "Ask for"), start);
+        assert_eq!(column(long, "…"), start - 3, "the location ends its column");
+    }
+
+    #[test]
+    fn the_line_above_the_keys_names_the_location_first() {
+        let mut app = app_with_locations(NotesView::Off);
+        // Selected: a task with a location and a note.
+        let rows = screen(&mut app, 120, 24);
+        assert!(
+            rows[21].contains(" Elm St office · notes: Ask for"),
+            "{}",
+            rows[21]
+        );
+        // A location without a note: just the location, in full.
+        app.selected = 1;
+        let rows = screen(&mut app, 120, 24);
+        assert!(rows[21].contains(" Oak Ave office, 2nd floor, room 210 "));
+        assert!(!rows[21].contains("notes:"));
+        // The inline view has no such line.
+        app.notes_view = NotesView::Inline;
+        let rows = screen(&mut app, 120, 24);
+        assert!(!rows[21].contains("Oak Ave"), "{}", rows[21]);
+    }
+
+    #[test]
+    fn detail_shows_the_location_between_the_date_and_the_note() {
+        let mut app = app_with_locations(NotesView::Detail);
+        let rows = screen(&mut app, 80, 24);
+        assert!(rows[16].contains("Sun Oct 11 2026"));
+        assert!(rows[17].contains("Location: Elm St office"), "{}", rows[17]);
+        assert!(rows[18].contains("Ask for the quiet room"));
+        // The panel keeps its height: the boxes above are where they are without a location.
+        app.selected = 2;
+        let without = screen(&mut app, 80, 24);
+        assert_eq!(rows[..15], without[..15]);
+        assert!(without[17].contains("Locker 12"));
+    }
+
+    // ---- the shared grid (100+ columns) ----------------------------------------------------
+
+    /// The views that use the grid on a wide terminal.
+    const GRID_VIEWS: [NotesView; 2] = [NotesView::Inline, NotesView::Detail];
+
+    /// Terminal widths to check the grid at, including its first one and those on both sides of
+    /// each change (the date column, and the gap between columns).
+    const GRID_WIDTHS: [u16; 7] = [100, 120, 139, 140, 179, 180, 200];
+
+    /// The blanks expected between the columns at a terminal width, when there's room.
+    fn gap_at(width: u16) -> String {
+        let blanks = if width < 140 {
+            2
+        } else if width < 180 {
+            3
+        } else {
+            4
+        };
+        " ".repeat(blanks)
+    }
+
+    #[test]
+    fn tasks_and_events_line_up_in_the_grid() {
+        use zerohour_core::clock::TimeFormat;
+        for view in GRID_VIEWS {
+            for (width, format) in GRID_WIDTHS
+                .into_iter()
+                .flat_map(|w| [(w, TimeFormat::Hour12), (w, TimeFormat::Hour24)])
+            {
+                let mut app = app_with_locations(view);
+                app.time_format = format;
+                // The longest due text there is, on a task without a location.
+                app.tasks[2].date = Some(today());
+                app.tasks[2].due_time = chrono::NaiveTime::from_hms_opt(23, 0, 0);
+                let rows = screen(&mut app, width, 24);
+                let context = format!("{view:?} {format:?} at {width}:\n{}", rows.join("\n"));
+                let task = row_with(&rows, "Elm St");
+                let timed = row_with(&rows, "Locker");
+                let event = row_with(&rows, "Main ho");
+                assert_eq!(column(task, "Doctor"), column(event, "Doctor"), "{context}");
+                assert_eq!(
+                    column(task, "Elm St"),
+                    column(event, "Main ho"),
+                    "{context}"
+                );
+                assert_eq!(
+                    column(task, "due in"),
+                    column(event, "20 days"),
+                    "{context}"
+                );
+                assert_eq!(column(task, "due in"), column(timed, "today "), "{context}");
+                assert_eq!(column(task, "Ask"), column(event, "Pack"), "{context}");
+                assert_eq!(column(task, "Ask"), column(timed, "Locker"), "{context}");
+                // The timed text is whole, with exactly the gap after it.
+                let expected = format!("in 14h{}Locker", gap_at(width));
+                assert!(timed.contains(&expected), "{context}");
+                // The priority is only an icon here.
+                assert!(!task.contains("Medium"), "{context}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_grid_starts_at_its_minimum_width_and_never_in_the_off_view() {
+        for view in GRID_VIEWS {
+            let below = screen(&mut app_with_locations(view), GRID_WIDTH - 1, 24);
+            row_with(&below, "Doctor appointment · Elm St office");
+            let at = screen(&mut app_with_locations(view), GRID_WIDTH, 24);
+            row_with(&at, "Doctor appointment  Elm St");
+        }
+        for width in GRID_WIDTHS {
+            let rows = screen(&mut app_with_locations(NotesView::Off), width, 24);
+            let row = row_with(&rows, "Doctor appointment · Elm St office");
+            assert!(row.contains("Medium"), "{row}");
+        }
+    }
+
+    #[test]
+    fn grid_notes_run_to_the_edge_of_the_box() {
+        for view in GRID_VIEWS {
+            for width in GRID_WIDTHS {
+                let rows = screen(&mut app_with_notes(view), width, 24);
+                // LONG_NOTE fits nowhere, so its "…" is the last thing before the padding.
+                let row = row_with(&rows, "Plan the meeting");
+                assert!(row.ends_with("… ││"), "{view:?} at {width}: {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_titles_are_whole_when_the_notes_have_room() {
+        let title = &"t".repeat(70);
+        for view in GRID_VIEWS {
+            let mut app = app_with_locations(view);
+            app.tasks[1].title = title.clone();
+            row_with(&screen(&mut app, 200, 24), title);
+            // With less room it's cut to the cap, and every other title is still whole.
+            let rows = screen(&mut app, 120, 24);
+            row_with(&rows, &format!("{}…  ", &title[..39]));
+            row_with(&rows, "Pick up the parcel");
+        }
+    }
+
+    #[test]
+    fn a_running_repeating_event_keeps_its_bell_days_and_repeat_label_in_the_grid() {
+        use zerohour_core::model::RepeatRule;
+        for view in GRID_VIEWS {
+            let mut app = app_with_notes(view);
+            let mut event = Item::new(Kind::Event, "Winter market", chrono::Utc::now());
+            event.date = Some(today() - TimeDelta::days(2));
+            event.end_date = Some(today() + TimeDelta::days(5));
+            event.repeat = RepeatRule::Yearly;
+            let items = [app.events[0].item.clone(), event];
+            app.events = view::event_rows(&items, today(), false);
+            let rows = screen(&mut app, 120, 24);
+            let running = row_with(&rows, "Winter market");
+            assert!(running.contains("◷ ♪ Winter market ↻ yearly "), "{running}");
+            // Its days line up with the other event's, whose bell cell is empty.
+            let other = row_with(&rows, "◷   Lake trip");
+            assert_eq!(column(running, "5 days left"), column(other, "20 days"));
+        }
+    }
+
+    #[test]
+    fn the_grid_leaves_out_columns_nobody_uses_and_survives_empty_lists() {
+        for view in GRID_VIEWS {
+            // No locations: the time follows the longest title directly.
+            let rows = screen(&mut app_with_notes(view), 120, 24);
+            row_with(&rows, "Pick up the parcel  due in 5d");
+
+            // Either list empty: the usual hint, and the other list still in the grid.
+            let mut app = app_with_notes(view);
+            app.tasks.clear();
+            let rows = screen(&mut app, 120, 24);
+            row_with(&rows, "Nothing to do.");
+            row_with(&rows, "◷   Lake trip");
+            app.events.clear();
+            row_with(&screen(&mut app, 120, 24), "No countdowns yet.");
+        }
+    }
+
+    #[test]
+    fn detail_adds_only_the_panel_to_the_inline_grid() {
+        let inline = screen(&mut app_with_locations(NotesView::Inline), 120, 24);
+        let detail = screen(&mut app_with_locations(NotesView::Detail), 120, 24);
+        for text in ["Elm St office", "Pick up the parcel", "Main hospital"] {
+            assert_eq!(row_with(&inline, text), row_with(&detail, text));
+        }
+        // The panel has the whole note of the selected task.
+        assert!(detail[17].contains("Location: Elm St office"));
+        assert!(detail[18].contains("Ask for the quiet room"));
+        assert!(!inline[17].contains("Location:"));
+
+        // Too short for the panel: the one-line note stands in for it, and the grid stays.
+        let short = screen(&mut app_with_locations(NotesView::Detail), 120, 19);
+        row_with(&short, "Doctor appointment  Elm St office");
+        assert!(short[16].contains("notes: Ask for"), "{}", short[16]);
+    }
+
+    #[test]
+    fn the_grid_shows_dates_from_their_minimum_width() {
+        for view in GRID_VIEWS {
+            for width in GRID_WIDTHS {
+                let rows = screen(&mut app_with_locations(view), width, 24);
+                let task = row_with(&rows, "Elm St");
+                let event = row_with(&rows, "Main ho");
+                let shown = width >= 140;
+                // The date column is one wider than these dates, hence the extra blank.
+                let gap = gap_at(width);
+                let (due, days) = (
+                    format!("Sun Oct 11 {gap}due in 3d"),
+                    format!("Wed Oct 28 {gap}20 days"),
+                );
+                assert_eq!(task.contains(&due), shown, "{task}");
+                assert_eq!(event.contains(&days), shown, "{event}");
+                if shown {
+                    assert_eq!(column(task, "Sun Oct"), column(event, "Wed Oct"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_gaps_before_location_time_and_notes_follow_the_terminal_width() {
+        for view in GRID_VIEWS {
+            // At 99 columns there is no grid: the location is still right behind the title.
+            let rows = screen(&mut app_with_locations(view), 99, 24);
+            row_with(&rows, "Doctor appointment · Elm St office");
+
+            for width in GRID_WIDTHS {
+                let gap = gap_at(width);
+                let mut app = app_with_locations(view);
+                // The first task has the longest title, location and time, so each of its
+                // columns is full and only the gap is left between the texts.
+                app.tasks[1].location = None;
+                app.tasks[0].location = Some("Elm St office, 2nd floor".into());
+                app.tasks[0].date = Some(today());
+                app.tasks[0].due_time = chrono::NaiveTime::from_hms_opt(23, 0, 0);
+                let rows = screen(&mut app, width, 24);
+                let row = row_with(&rows, "Elm St");
+                // From 140 columns the date is between the location and the time.
+                let time = if width < 140 {
+                    "today 11:00 PM · in 14h".to_string()
+                } else {
+                    format!("Thu Oct 08 {gap}today 11:00 PM · in 14h")
+                };
+                let expected = format!("2nd floor{gap}{time}{gap}Ask for");
+                assert!(row.contains(&expected), "{expected:?} at {width}: {row}");
+                let expected = format!("Doctor appointment{gap}Elm St");
+                assert!(row.contains(&expected), "{expected:?} at {width}: {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_title_takes_the_wide_gap_before_it_is_cut() {
+        for view in GRID_VIEWS {
+            // Which gap is used at 200 columns for a title of this length, and is it whole?
+            let row = |length: usize| {
+                let mut app = app_with_locations(view);
+                app.tasks[0].title = "t".repeat(length);
+                row_with(&screen(&mut app, 200, 24), "ttt").to_string()
+            };
+            // Of the row's 194 columns, 28 go to the icons, date and time and 30 each to the
+            // location and the notes. That leaves 106 for the title and four gaps:
+            // 90 with gaps of 4, 94 with 3 and 98 with 2.
+            for (length, blanks) in [(90, 4), (91, 3), (94, 3), (95, 2), (98, 2)] {
+                let expected = format!("{}{}Elm St", "t".repeat(length), " ".repeat(blanks));
+                assert!(row(length).contains(&expected), "{length}: {}", row(length));
+            }
+            // One more, and the title is cut, with the gap at its minimum.
+            let expected = format!("{}…  Elm St", "t".repeat(97));
+            assert!(row(99).contains(&expected), "{}", row(99));
+        }
     }
 }

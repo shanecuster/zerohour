@@ -49,7 +49,7 @@ use crate::model::{Item, Kind};
 use crate::repeat::{
     EventRange, days_until, event_range, is_overdue, next_occurrence, within_series,
 };
-use crate::view::open_tasks;
+use crate::view::{location_text, open_tasks};
 
 /// The largest allowed lead time: one day, in minutes.
 pub const MAX_LEAD_MINUTES: u32 = 24 * 60;
@@ -317,6 +317,62 @@ mod plan_tests {
         assert_eq!(plan[0].title, "Call the bank");
         assert_eq!(plan[0].body, "Due 2:00 PM");
         assert_eq!(plan[0].item_id.as_deref(), Some(items[0].id.as_str()));
+    }
+
+    #[test]
+    fn every_reminder_about_an_item_names_its_location_after_the_time() {
+        let mut timed = task("Doctor", Some(d(2026, 10, 22)), Some(t(14, 0)));
+        timed.location = Some("Elm St office".into());
+        let mut untimed = task("Pharmacy", Some(d(2026, 10, 23)), None);
+        untimed.location = Some("Oak Ave".into());
+        let mut event = Item::new(Kind::Event, "Conference", Utc::now());
+        event.date = Some(d(2026, 10, 22));
+        event.end_date = Some(d(2026, 10, 23));
+        event.location = Some("Main hall".into());
+        let plan = plan48(&[timed, untimed, event], at(2026, 10, 22, 8, 0), &on(15));
+        let mut texts: Vec<String> = plan.iter().map(Reminder::full_body).collect();
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                "Day 1 of 2 · 1 day left · Main hall",
+                "Due 2:00 PM · Elm St office",
+                "Due in 15 min (2:00 PM) · Elm St office",
+                "Due today · Oak Ave",
+                "Last day · Main hall",
+            ]
+        );
+        // The plain body, for a lock screen, never gives the place away.
+        for reminder in &plan {
+            let place = reminder.location.as_deref().unwrap();
+            assert!(!reminder.body.contains(place), "{}", reminder.body);
+        }
+    }
+
+    #[test]
+    fn a_location_changes_neither_the_key_nor_the_digest() {
+        let mut item = task("Doctor", Some(d(2026, 10, 22)), Some(t(14, 0)));
+        let now = at(2026, 10, 22, 9, 0);
+        let before = plan48(std::slice::from_ref(&item), now, &on(0));
+        // Without a location the full text is just the body, as before.
+        assert_eq!(before[0].full_body(), "Due 2:00 PM");
+        item.location = Some("Elm St office".into());
+        let after = plan48(std::slice::from_ref(&item), now, &on(0));
+        // Same key: adding a location doesn't show a reminder twice.
+        assert_eq!(before[0].key(), after[0].key());
+
+        // The digest lists titles only.
+        item.date = Some(d(2026, 10, 20));
+        let settings = ReminderSettings {
+            overdue_digest: true,
+            ..on(0)
+        };
+        let plan = plan48(&[item], at(2026, 10, 22, 8, 0), &settings);
+        let digest = plan
+            .iter()
+            .find(|r| r.kind == ReminderKind::Digest)
+            .unwrap();
+        assert_eq!(digest.full_body(), "Doctor");
     }
 
     #[test]
@@ -929,8 +985,12 @@ pub struct Reminder {
     pub fire_at: NaiveDateTime,
     /// The notification's title: the task's (or event's) title.
     pub title: String,
-    /// The notification's text, e.g. "Due 2:00 PM".
+    /// The notification's text, e.g. "Due 2:00 PM". It never names the location, so an app can
+    /// show it where others may read it (Android's public lock-screen version).
     pub body: String,
+    /// Where the task or event takes place, if it has a location. Kept apart from `body` so
+    /// each app decides where to show it; [`Reminder::full_body`] has both.
+    pub location: Option<String>,
     /// True only for an event's daily reminder on the last day of its range. Worked out here,
     /// not stored, so the apps can never disagree about which day is last.
     pub last_day: bool,
@@ -939,6 +999,15 @@ pub struct Reminder {
 }
 
 impl Reminder {
+    /// The whole notification text, with the location at the end if there is one:
+    /// "Due 2:00 PM · Elm St office".
+    pub fn full_body(&self) -> String {
+        match &self.location {
+            Some(location) => format!("{} · {location}", self.body),
+            None => self.body.clone(),
+        }
+    }
+
     /// A text that names this reminder and stays the same every time it is planned: the item,
     /// the kind and the time. Apps use it to schedule each reminder exactly once (planning
     /// again replaces the alarm with the same key instead of adding a second one), and to find
@@ -996,6 +1065,7 @@ pub fn plan(
                     fire_at,
                     title: item.title.clone(),
                     body: "Due today".to_string(),
+                    location: location_text(item),
                     last_day: false,
                     actions: ReminderActions::Done,
                 });
@@ -1033,6 +1103,7 @@ pub fn plan(
                     fire_at: due,
                     title: item.title.clone(),
                     body: due_text(time, time_format),
+                    location: location_text(item),
                     last_day: false,
                     actions: ReminderActions::Done,
                 });
@@ -1046,6 +1117,7 @@ pub fn plan(
                     fire_at: due - lead,
                     title: item.title.clone(),
                     body: lead_text(settings.lead_minutes, time, time_format),
+                    location: location_text(item),
                     last_day: false,
                     actions: ReminderActions::Done,
                 });
@@ -1112,6 +1184,7 @@ fn digests(
                     fire_at,
                     title: digest_title(overdue.len()),
                     body: digest_body(&overdue),
+                    location: None,
                     last_day: false,
                     actions: ReminderActions::None,
                 });
@@ -1196,6 +1269,7 @@ fn daily_reminders(
                 fire_at,
                 title: event.title.clone(),
                 body: daily_text(range, day),
+                location: location_text(event),
                 last_day,
                 actions,
             });

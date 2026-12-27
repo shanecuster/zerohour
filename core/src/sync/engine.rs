@@ -16,6 +16,10 @@
 //! "conflict" answer means another device wrote in between; we then pull and push again (up to
 //! [`MAX_ROUNDS`] times; anything left simply goes in the next sync).
 //!
+//! **After an update** that reads a newer document format, the sync state is reset once, by
+//! itself: the older build skipped the documents it couldn't read, and the checkpoint has
+//! moved past them, so they would otherwise not arrive until someone edited them again.
+//!
 //! **First sync** of an existing database is the same thing: the checkpoint is empty, so we
 //! pull everything, then push everything the server doesn't have.
 
@@ -24,8 +28,8 @@ use serde_json::Value;
 
 use super::couch::{BulkResult, Change, CouchClient, PAGE_SIZE};
 use super::doc::{
-    DocProblem, DocRef, completion_doc_id, completion_from_doc, completion_to_doc, item_doc_id,
-    item_from_doc, item_to_doc,
+    DOC_VERSION, DocProblem, DocRef, completion_doc_id, completion_from_doc, completion_to_doc,
+    item_doc_id, item_from_doc, item_to_doc,
 };
 use super::merge::{ItemMerge, merge_item};
 use super::store::SyncTx;
@@ -75,6 +79,9 @@ pub fn sync_with(
     }
 
     let info = client.db_info()?;
+    // Only once the server has answered (`?` above returns on an error): forgetting the revs
+    // while offline would gain nothing, and undo uses them to know what has already synced.
+    reset_after_format_change(db)?;
     let mut report = SyncReport {
         clock_skew_secs: clock_skew(info.server_date.as_deref(), now),
         ..SyncReport::default()
@@ -88,6 +95,29 @@ pub fn sync_with(
     }
     db.set_setting(keys::LAST_OK, &ts_to_db(now))?;
     Ok(report)
+}
+
+/// Forgets the checkpoint and revs once when this build's document format isn't the one this
+/// database last synced with, so documents an older build skipped are fetched again.
+///
+/// Your data isn't touched, and nothing is lost or doubled: the next pull merges every document
+/// with the local copy, which does nothing where the two are equal, and changes that weren't
+/// pushed yet are still newer than the server's version, so they are pushed as usual.
+///
+/// It compares with "not equal" rather than "older": if someone goes back to an older build for
+/// a while, that build skips documents too, and coming forward again must catch up again.
+fn reset_after_format_change(db: &mut Db) -> Result<(), SyncError> {
+    let current = DOC_VERSION.to_string();
+    // No saved format means a build from before this check existed, or a first sync (where
+    // there is nothing to forget, so resetting is harmless).
+    if db.get_setting(keys::DOC_FORMAT)?.as_deref() != Some(current.as_str()) {
+        db.clear_sync_state()?;
+        // Saved after the reset: a crash in between only means resetting again. If the pull
+        // below fails halfway, the new checkpoint is where it stopped, and the next sync goes
+        // on from there.
+        db.set_setting(keys::DOC_FORMAT, &current)?;
+    }
+    Ok(())
 }
 
 /// Pulls and applies every page of `_changes` after the saved checkpoint.
@@ -746,6 +776,212 @@ mod tests {
         let on_laptop = laptop.get_item(&event.id).unwrap().unwrap();
         assert_eq!(on_laptop.reminders_stopped_for, Some(day(1)));
         assert_eq!(on_laptop.end_date, Some(day(24)));
+    }
+
+    #[test]
+    fn a_location_syncs_as_a_version_6_document_and_can_be_cleared() {
+        let server = FakeCouch::new("zerohour");
+        let (mut laptop, mut phone) = (device(), device());
+        let mut item = task("Doctor appointment", at(9));
+        item.location = Some("Elm St office".into());
+        laptop.insert_item(&item).unwrap();
+        sync(&mut laptop, &server, at(9));
+        assert_eq!(server.doc(&item_doc_id(&item.id)).unwrap()["v"], 6);
+        sync(&mut phone, &server, at(10));
+        assert_eq!(phone.get_item(&item.id).unwrap().unwrap(), item);
+
+        // Clearing it on the phone reaches the laptop, and the document is v1 again.
+        item.location = None;
+        phone.update_item(&mut item, at(11)).unwrap();
+        sync(&mut phone, &server, at(11));
+        sync(&mut laptop, &server, at(12));
+        assert_eq!(laptop.get_item(&item.id).unwrap().unwrap().location, None);
+        let doc = server.doc(&item_doc_id(&item.id)).unwrap();
+        assert_eq!(doc["v"], 1);
+        assert!(doc.get("location").is_none());
+    }
+
+    /// Leaves `db` as the previous release (document format 5) would after a sync that skipped
+    /// everything it couldn't read: the checkpoint is past all of the server's changes, and
+    /// there is no saved format, because that release didn't have the setting.
+    fn as_left_by_the_previous_release(db: &Db, server: &FakeCouch) {
+        db.set_setting(keys::SINCE, &server.current_seq()).unwrap();
+        db.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [keys::DOC_FORMAT])
+            .unwrap();
+    }
+
+    #[test]
+    fn an_updated_device_gets_the_items_its_older_build_skipped() {
+        let server = FakeCouch::new("zerohour");
+        let (mut laptop, mut phone) = (device(), device());
+        // Both have one appointment. Then the laptop adds a location to it, and a second one.
+        let mut known = task("Doctor appointment", at(9));
+        laptop.insert_item(&known).unwrap();
+        sync(&mut laptop, &server, at(9));
+        sync(&mut phone, &server, at(9));
+        known.location = Some("Elm St office".into());
+        laptop.update_item(&mut known, at(10)).unwrap();
+        let mut new = task("Doctor appointment", at(10));
+        new.location = Some("Oak Ave office".into());
+        laptop.insert_item(&new).unwrap();
+        sync(&mut laptop, &server, at(10));
+
+        // The phone's older build skipped both; then the phone is updated and syncs.
+        as_left_by_the_previous_release(&phone, &server);
+        let report = sync(&mut phone, &server, at(11));
+        assert_eq!((report.pulled, report.pushed), (2, 0));
+        assert_eq!(report.conflicts_left, 0);
+        assert_eq!(phone.get_item(&known.id).unwrap().unwrap(), known);
+        assert_eq!(phone.get_item(&new.id).unwrap().unwrap(), new);
+        assert_eq!(phone.list_items().unwrap().len(), 2, "no duplicates");
+    }
+
+    #[test]
+    fn the_reset_happens_only_once() {
+        let server = FakeCouch::new("zerohour");
+        let mut db = device();
+        db.insert_item(&task("a", at(9))).unwrap();
+        sync(&mut db, &server, at(9));
+        let format = db.get_setting(keys::DOC_FORMAT).unwrap();
+        assert_eq!(format, Some(DOC_VERSION.to_string()));
+
+        // Move the checkpoint past a new document by hand. If the next sync reset the state
+        // again it would start from the beginning and find it.
+        server.put(item_to_doc(&task("passed over", at(9)), None));
+        db.set_setting(keys::SINCE, &server.current_seq()).unwrap();
+        let report = sync(&mut db, &server, at(10));
+        assert_eq!((report.pulled, report.pushed), (0, 0));
+        assert_eq!(db.list_items().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_reset_keeps_changes_that_were_not_pushed_yet() {
+        let server = FakeCouch::new("zerohour");
+        let mut db = device();
+        let mut edited = task("draft", at(9));
+        let deleted = task("to delete", at(9));
+        let mut done = task("to complete", at(9));
+        done.date = Some(day(8));
+        for item in [&edited, &deleted, &done] {
+            db.insert_item(item).unwrap();
+        }
+        sync(&mut db, &server, at(9));
+
+        // An edit, a delete, a Done and a new item, all still only on this device.
+        edited.title = "final".into();
+        db.update_item(&mut edited, at(10)).unwrap();
+        db.delete_item(&deleted.id, at(10)).unwrap();
+        db.complete_task(&done.id, day(8).and_hms_opt(10, 0, 0).unwrap(), at(10))
+            .unwrap();
+        let added = task("new", at(10));
+        db.insert_item(&added).unwrap();
+
+        as_left_by_the_previous_release(&db, &server);
+        let report = sync(&mut db, &server, at(11));
+        // Exactly those four items and the completion go out; nothing older comes back.
+        assert_eq!((report.pulled, report.pushed), (0, 5));
+        assert_eq!(report.conflicts_left, 0);
+        let on_server = |id: &str| item_from_doc(&server.doc(&item_doc_id(id)).unwrap()).unwrap();
+        assert_eq!(on_server(&edited.id).title, "final");
+        assert!(on_server(&deleted.id).deleted);
+        assert!(on_server(&done.id).is_completed());
+        assert_eq!(on_server(&added.id).title, "new");
+        assert_eq!(db.list_completions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_edit_that_kept_conflicting_on_the_older_build_is_settled_after_the_update() {
+        let server = FakeCouch::new("zerohour");
+        let (mut laptop, mut phone) = (device(), device());
+        let mut item = task("Doctor appointment", at(9));
+        laptop.insert_item(&item).unwrap();
+        sync(&mut laptop, &server, at(9));
+        sync(&mut phone, &server, at(9));
+
+        // The phone (older build) edits its copy; the laptop then adds a location, later.
+        let mut on_phone = item.clone();
+        on_phone.title = "Doctor".into();
+        phone.update_item(&mut on_phone, at(10)).unwrap();
+        item.location = Some("Elm St office".into());
+        laptop.update_item(&mut item, at(11)).unwrap();
+        sync(&mut laptop, &server, at(11));
+
+        // The older build could never push that edit: its rev was stale, and it had already
+        // skipped the version that would have told it the new one.
+        as_left_by_the_previous_release(&phone, &server);
+        phone
+            .set_setting(keys::DOC_FORMAT, &DOC_VERSION.to_string())
+            .unwrap();
+        assert_eq!(sync(&mut phone, &server, at(12)).conflicts_left, 1);
+
+        // Updated: the reset fetches the skipped version, and the newer edit wins as usual.
+        as_left_by_the_previous_release(&phone, &server);
+        assert_eq!(sync(&mut phone, &server, at(13)).conflicts_left, 0);
+        assert_eq!(phone.get_item(&item.id).unwrap().unwrap(), item);
+    }
+
+    #[test]
+    fn going_back_to_an_older_build_and_forward_again_catches_up_again() {
+        let server = FakeCouch::new("zerohour");
+        let mut db = device();
+        sync(&mut db, &server, at(9));
+        // Another build with this check, reading an older format, synced in between: it saved
+        // its own number and passed over a document it couldn't read.
+        let mut skipped = task("Doctor appointment", at(9));
+        skipped.location = Some("Elm St office".into());
+        server.put(item_to_doc(&skipped, None));
+        db.set_setting(keys::SINCE, &server.current_seq()).unwrap();
+        db.set_setting(keys::DOC_FORMAT, "5").unwrap();
+
+        assert_eq!(sync(&mut db, &server, at(10)).pulled, 1);
+        assert_eq!(db.get_item(&skipped.id).unwrap().unwrap(), skipped);
+    }
+
+    #[test]
+    fn an_offline_sync_does_not_reset_anything() {
+        let server = FakeCouch::new("zerohour");
+        let mut db = device();
+        db.insert_item(&task("a", at(9))).unwrap();
+        sync(&mut db, &server, at(9));
+        as_left_by_the_previous_release(&db, &server);
+
+        server.set_offline(true);
+        assert!(sync_with(&mut db, &server, &settings(), at(10)).is_err());
+        // Everything we know about the server is still there, and the reset is still due.
+        assert_eq!(db.synced_doc_count().unwrap(), 1);
+        assert_eq!(
+            db.get_setting(keys::SINCE).unwrap(),
+            Some(server.current_seq())
+        );
+        assert_eq!(db.get_setting(keys::DOC_FORMAT).unwrap(), None);
+
+        server.set_offline(false);
+        let report = sync(&mut db, &server, at(11));
+        assert_eq!((report.pushed, report.conflicts_left), (0, 0));
+        assert_eq!(db.synced_doc_count().unwrap(), 1);
+    }
+
+    #[test]
+    fn the_reset_never_overwrites_a_document_this_build_cannot_read_either() {
+        let server = FakeCouch::new("zerohour");
+        let mut db = device();
+        let item = task("shared", at(9));
+        db.insert_item(&item).unwrap();
+        sync(&mut db, &server, at(9));
+        // A build newer than this one rewrites the item in a format from the future.
+        let mut future = item_to_doc(&item, None);
+        future["v"] = json!(DOC_VERSION + 1);
+        future["title"] = json!("from the future");
+        server.put(future);
+        as_left_by_the_previous_release(&db, &server);
+
+        let report = sync(&mut db, &server, at(10));
+        assert!(report.skipped_newer >= 1);
+        // The server refuses our old copy (we don't know its rev), so the document survives.
+        let doc = server.doc(&item_doc_id(&item.id)).unwrap();
+        assert_eq!(doc["title"], "from the future");
+        assert_eq!(doc["v"], DOC_VERSION + 1);
     }
 
     #[test]

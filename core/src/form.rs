@@ -1,7 +1,7 @@
 //! The add/edit form's logic, shared by the TUI and the Android app.
 //!
 //! Both apps show the same form: Task or Event, then the fields for that kind (title,
-//! priority, date, time, repeat, notes...). How it *looks* and how you move around in it
+//! priority, date, time, repeat, location, notes...). How it *looks* and how you move around in it
 //! (keys in the terminal, taps on the phone) belongs to each app. *What* it contains belongs
 //! here:
 //!
@@ -136,6 +136,8 @@ pub enum Field {
     /// The last day: "Ends on" for an event (its range), "Until" for a repeating task (the
     /// end of its series). Optional; empty means no end.
     EndDate,
+    /// Where it takes place: one line of free text. Optional.
+    Location,
     Notes,
 }
 
@@ -159,6 +161,7 @@ impl Field {
             Field::KeepAfterPass => "Keep after",
             Field::EndDate if kind == Kind::Task => "Until",
             Field::EndDate => "Ends on",
+            Field::Location => "Location",
             Field::Notes => "Notes",
         }
     }
@@ -172,6 +175,7 @@ impl Field {
                 | Field::Time
                 | Field::EveryN
                 | Field::EndDate
+                | Field::Location
                 | Field::Notes
         )
     }
@@ -243,6 +247,27 @@ fn unbroken_date(date: NaiveDate) -> String {
     crate::view::long_date(date).replace(' ', "\u{a0}")
 }
 
+/// The longest location that can be saved, in characters. Plenty for a full address, while
+/// keeping something pasted by accident (a whole page) out of the lists and notifications.
+pub const MAX_LOCATION_CHARS: usize = 200;
+
+/// A typed location as it is saved: on one line, with single spaces, or `None` if nothing was
+/// typed. Fails with a message when it's longer than [`MAX_LOCATION_CHARS`]; nothing is ever
+/// cut off without saying so.
+fn checked_location(typed: &str) -> Result<Option<String>, String> {
+    // Line breaks and tabs (from pasting an address) are spaces here too, so splitting on them
+    // and joining the pieces again puts everything on one line.
+    let line = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    // `chars().count()` counts characters; `len()` would count bytes, and "é" has two.
+    let length = line.chars().count();
+    if length > MAX_LOCATION_CHARS {
+        return Err(format!(
+            "The location is too long: {length} characters, and {MAX_LOCATION_CHARS} fit."
+        ));
+    }
+    Ok((!line.is_empty()).then_some(line))
+}
+
 /// Everything typed or chosen in the form so far, before it's checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormInput {
@@ -276,6 +301,8 @@ pub struct FormInput {
     /// The end date as typed ("12/24", "+23"); empty = no end. Relative forms count from the
     /// start date, not from today (see [`FormInput::end_date`]).
     pub end_text: String,
+    /// The location as typed; empty = none.
+    pub location: String,
     pub notes: String,
 }
 
@@ -300,6 +327,7 @@ impl Default for FormInput {
             month: None,
             keep_after_pass: false,
             end_text: String::new(),
+            location: String::new(),
             notes: String::new(),
         }
     }
@@ -324,6 +352,7 @@ impl FormInput {
                 .unwrap_or_default(),
             keep_after_pass: item.keep_after_pass,
             end_text: item.end_date.map(iso_date).unwrap_or_default(),
+            location: item.location.clone().unwrap_or_default(),
             notes: item.notes.clone().unwrap_or_default(),
             ..FormInput::default()
         };
@@ -389,6 +418,8 @@ impl FormInput {
         if self.kind == Kind::Event || self.repeat != RepeatChoice::None {
             fields.push(Field::EndDate);
         }
+        // Always there, for both kinds: the two optional free-text rows come last.
+        fields.push(Field::Location);
         fields.push(Field::Notes);
         fields
     }
@@ -471,6 +502,7 @@ impl FormInput {
             | Field::Days
             | Field::EveryN
             | Field::EndDate
+            | Field::Location
             | Field::Notes => {}
         }
     }
@@ -486,6 +518,7 @@ impl FormInput {
             Field::Date => self.date_text.clone(),
             Field::Time => self.time_text.clone(),
             Field::EveryN => self.every_n.clone(),
+            Field::Location => self.location.clone(),
             Field::Notes => self.notes.clone(),
             Field::Priority => self.priority.label().to_string(),
             Field::Repeat => self.repeat.label().to_string(),
@@ -605,6 +638,7 @@ impl FormInput {
             return Err("A due time needs a due date.".to_string());
         }
         let end_date = self.checked_end(date, repeat)?;
+        let location = checked_location(&self.location)?;
         let notes = self.notes.trim();
         Ok(FormData {
             editing: self.editing.clone(),
@@ -620,6 +654,7 @@ impl FormInput {
                 && !repeat.is_repeating()
                 && self.keep_after_pass,
             end_date,
+            location,
         })
     }
 
@@ -969,6 +1004,8 @@ pub struct FormData {
     pub keep_after_pass: bool,
     /// An event's last day, or a repeating task's "until"; checked against the start.
     pub end_date: Option<NaiveDate>,
+    /// Where it takes place, on one line; `None` if left empty.
+    pub location: Option<String>,
 }
 
 impl FormData {
@@ -982,6 +1019,7 @@ impl FormData {
         item.repeat = self.repeat;
         item.keep_after_pass = self.keep_after_pass;
         item.end_date = self.end_date;
+        item.location = self.location.clone();
         // Without an end date there's nothing to stop, and a task never has a stop (Done is
         // its stop): forget a marker, so the item goes back to an older sync format that every
         // build can read (see `sync/doc.rs`). A changed range keeps it: it names one range's
@@ -1044,9 +1082,12 @@ mod tests {
     }
 
     #[test]
-    fn the_end_row_is_on_events_and_repeating_tasks_just_before_notes() {
+    fn the_end_row_is_on_events_and_repeating_tasks_before_location_and_notes() {
         let fields = advent_form("").fields();
-        assert_eq!(fields[fields.len() - 2..], [Field::EndDate, Field::Notes]);
+        assert_eq!(
+            fields[fields.len() - 3..],
+            [Field::EndDate, Field::Location, Field::Notes]
+        );
         assert_eq!(Field::EndDate.label(Kind::Event), "Ends on");
         assert_eq!(Field::EndDate.label(Kind::Task), "Until");
         assert!(Field::EndDate.is_text());
@@ -1055,13 +1096,21 @@ mod tests {
         once.repeat = RepeatChoice::None;
         let fields = once.fields();
         assert_eq!(
-            fields[fields.len() - 3..],
-            [Field::KeepAfterPass, Field::EndDate, Field::Notes]
+            fields[fields.len() - 4..],
+            [
+                Field::KeepAfterPass,
+                Field::EndDate,
+                Field::Location,
+                Field::Notes
+            ]
         );
         // Tasks: only when they repeat.
         assert!(!task("x").fields().contains(&Field::EndDate));
         let fields = room_form("").fields();
-        assert_eq!(fields[fields.len() - 2..], [Field::EndDate, Field::Notes]);
+        assert_eq!(
+            fields[fields.len() - 3..],
+            [Field::EndDate, Field::Location, Field::Notes]
+        );
     }
 
     #[test]
@@ -1261,6 +1310,7 @@ mod tests {
                 Field::Date,
                 Field::Time,
                 Field::Repeat,
+                Field::Location,
                 Field::Notes
             ]
         );
@@ -1397,6 +1447,7 @@ mod tests {
                 Field::Weekday,
                 Field::Month,
                 Field::EndDate,
+                Field::Location,
                 Field::Notes
             ]
         );
@@ -1409,6 +1460,63 @@ mod tests {
             ..nth_task("")
         };
         assert!(!event.fields().contains(&Field::KeepAfterPass));
+    }
+
+    #[test]
+    fn a_location_is_saved_on_one_line_or_not_at_all() {
+        // For a task and an event alike.
+        for kind in [Kind::Task, Kind::Event] {
+            let mut input = task("Doctor appointment");
+            input.kind = kind;
+            input.date_text = "fri".into();
+            let mut saved = |typed: &str| {
+                input.location = typed.into();
+                input.validate(today()).unwrap().location
+            };
+            assert_eq!(saved(""), None);
+            assert_eq!(saved(" \t\n "), None, "only blanks is no location");
+            assert_eq!(saved("  Elm St office ").as_deref(), Some("Elm St office"));
+            // A pasted address, with line breaks.
+            assert_eq!(
+                saved("12 Elm St\r\nSuite  4\n\nSpringfield").as_deref(),
+                Some("12 Elm St Suite 4 Springfield")
+            );
+        }
+        assert!(Field::Location.is_text());
+        assert_eq!(Field::Location.label(Kind::Task), "Location");
+    }
+
+    #[test]
+    fn a_location_that_is_too_long_is_refused_not_cut() {
+        let mut input = task("Doctor appointment");
+        // Exactly the limit fits, counted in characters: "é" is two bytes but one character.
+        let longest = "é".repeat(MAX_LOCATION_CHARS);
+        input.location = longest.clone();
+        assert_eq!(input.validate(today()).unwrap().location, Some(longest));
+        input.location.push('x');
+        assert_eq!(
+            input.validate(today()).unwrap_err(),
+            "The location is too long: 201 characters, and 200 fit."
+        );
+        // What was typed is still there to shorten.
+        assert_eq!(input.location.chars().count(), 201);
+    }
+
+    #[test]
+    fn editing_an_item_without_a_location_leaves_it_without_one() {
+        let mut item = Item::new(Kind::Task, "Old task", Utc::now());
+        let input = FormInput::from_item(&item, TimeFormat::Hour12);
+        assert_eq!(input.location, "");
+        let before = item.clone();
+        input.validate(today()).unwrap().apply_to(&mut item);
+        assert_eq!(item, before);
+        // Emptying the row of an item that has one removes it.
+        item.location = Some("Elm St office".into());
+        let mut input = FormInput::from_item(&item, TimeFormat::Hour12);
+        assert_eq!(input.field_value(Field::Location), "Elm St office");
+        input.location.clear();
+        input.validate(today()).unwrap().apply_to(&mut item);
+        assert_eq!(item.location, None);
     }
 
     #[test]
@@ -1436,6 +1544,7 @@ mod tests {
             Field::Title,
             Field::Days,
             Field::KeepAfterPass,
+            Field::Location,
             Field::Notes,
         ] {
             assert!(!field.is_choice(), "{field:?}");
@@ -1637,6 +1746,7 @@ mod tests {
             unit: Unit::Months,
         };
         item.notes = Some("n".into());
+        item.location = Some("Elm St office".into());
         let input = FormInput::from_item(&item, TimeFormat::Hour24);
         assert_eq!(input.date_text, "2026-10-08");
         assert_eq!(input.time_text, "14:00");

@@ -484,7 +484,7 @@ mod tests {
             panic!("expected remind");
         };
         run_remind(&args, remind).unwrap();
-        assert_eq!(Db::open(&file).unwrap().schema_version().unwrap(), 6);
+        assert_eq!(Db::open(&file).unwrap().schema_version().unwrap(), 7);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

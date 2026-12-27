@@ -615,7 +615,7 @@ impl App {
                 // Say when a view needs more room, so the key never seems to do nothing.
                 self.set_status(match self.notes_view {
                     NotesView::Off => "Notes: off (one line for the selected item)",
-                    NotesView::Inline => "Notes: inline (needs room beside the titles)",
+                    NotesView::Inline => "Notes: inline (best at 100+ columns)",
                     NotesView::Detail => "Notes: detail (shows at 20+ rows)",
                 });
             }

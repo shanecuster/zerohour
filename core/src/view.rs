@@ -291,6 +291,15 @@ pub fn note_preview(item: &Item) -> Option<String> {
     Some(preview)
 }
 
+/// An item's location for display, or `None` if it has none (or only blanks).
+///
+/// The form already saves it on one line, but a synced document could hold anything, so line
+/// breaks and runs of spaces are turned into single spaces here too.
+pub fn location_text(item: &Item) -> Option<String> {
+    let words: Vec<&str> = item.location.as_deref()?.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 /// The date and repeat of an item in full, for a detail view:
 /// "Thu Oct 15 2026 · 2:00 PM · ↻ Mon–Thu", or "No date".
 ///
@@ -1064,6 +1073,16 @@ mod tests {
         // More lines: the first one with text, marked as having more.
         assert_eq!(preview(Some("\nfirst\nsecond")).unwrap(), "first …");
         assert_eq!(preview(Some("only\n\n")).unwrap(), "only");
+    }
+
+    #[test]
+    fn location_text_is_one_tidy_line_or_nothing() {
+        let mut item = task("t", None, None, Priority::Low);
+        assert_eq!(location_text(&item), None);
+        item.location = Some(" \n ".into());
+        assert_eq!(location_text(&item), None);
+        item.location = Some("12 Elm St\nSuite  4".into());
+        assert_eq!(location_text(&item).unwrap(), "12 Elm St Suite 4");
     }
 
     #[test]
