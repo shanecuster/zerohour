@@ -4,12 +4,14 @@
 //! ```text
 //! ╭ Book a cabin for the lake trip ──────────────────────────────╮
 //! │ Wed Oct 14 2026                                              │
+//! │ Location: Pine Lake                                          │
 //! │ Two nights, close to the trailhead. Check the cancellation   │
 //! │ policy first.                                                │
 //! │                                                              │
-//! │                                                              │
 //! ╰──────────────────────────────────────────────────────────────╯
 //! ```
+//!
+//! The location line is only there for an item that has one; it takes its row from the note.
 //!
 //! The panel is always [`HEIGHT`] rows, whatever is selected, so the lists above don't jump
 //! while you move through them. On a terminal too short for it (see [`fits`]) `list.rs` leaves
@@ -26,8 +28,11 @@ use zerohour_core::view;
 use super::{color, popup_text_width, truncate, wrap_text};
 use crate::app::App;
 
-/// Lines of note text the panel has room for; a longer note ends in "…".
+/// Lines the panel has for the location and the note together; a longer note ends in "…".
 const NOTE_LINES: u16 = 4;
+/// The most lines a location may take of those (a long address wraps), so the note always
+/// keeps at least two.
+const LOCATION_LINES: usize = 2;
 /// The panel's height: the note, one line for the date and repeat, and the two borders.
 pub const HEIGHT: u16 = NOTE_LINES + 1 + 2;
 /// The rows the Tasks and Events boxes must keep between them for the panel to show: 5 each,
@@ -66,15 +71,32 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             .add_modifier(Modifier::BOLD),
     ));
 
-    // First the date and repeat, then the note (or a muted placeholder, so an item without
+    // First the date and repeat, then the location if there is one, then the note (or a muted placeholder, so an item without
     // one doesn't look like a drawing mistake).
     let when = view::when_text(item, app.today, app.icon_mode, app.time_format);
     let mut lines = vec![Line::from(Span::styled(truncate(&when, width), muted))];
+    let text = Style::new().fg(color(theme.fg));
+    let mut room = usize::from(NOTE_LINES);
+    if let Some(location) = view::location_text(item) {
+        const LABEL: &str = "Location: ";
+        let wrapped = note_lines(&format!("{LABEL}{location}"), width, LOCATION_LINES);
+        room -= wrapped.len(); // at most LOCATION_LINES, so this can't go below zero
+        for line in wrapped {
+            // The label is muted and the location itself normal text. `strip_prefix` gives the
+            // rest of the line after the label, which only the first line has.
+            lines.push(match line.strip_prefix(LABEL) {
+                Some(rest) => Line::from(vec![
+                    Span::styled(LABEL, muted),
+                    Span::styled(rest.to_string(), text),
+                ]),
+                None => Line::from(Span::styled(line, text)),
+            });
+        }
+    }
     match item.notes.as_deref().filter(|n| !n.trim().is_empty()) {
         Some(note) => {
-            let text = Style::new().fg(color(theme.fg));
             lines.extend(
-                note_lines(note, width, usize::from(NOTE_LINES))
+                note_lines(note, width, room)
                     .into_iter()
                     .map(|line| Line::from(Span::styled(line, text))),
             );

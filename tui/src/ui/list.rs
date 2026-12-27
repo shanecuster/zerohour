@@ -28,6 +28,10 @@
 //! item's whole note, date and repeat under the boxes (see `notes.rs`) on terminals 20+ rows
 //! tall.
 //!
+//! **Location**: an item that has one shows it muted after its title, in both boxes and every
+//! notes view: "Doctor appointment · Elm St office". The title gets its space first; the
+//! location gets what's left, and is left out when that's too little to be useful.
+//!
 //! **Narrow mode** (under [`NARROW_WIDTH`] columns): the priority text, repeat label and date
 //! columns are dropped, countdowns get shorter ("3d"), and long titles end in `…`.
 
@@ -37,8 +41,9 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Padding, Paragraph, Row, Table};
+use unicode_width::UnicodeWidthStr;
 use zerohour_core::icons::{Icon, priority_icon};
-use zerohour_core::model::Priority;
+use zerohour_core::model::{Item, Priority};
 use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
 
@@ -54,6 +59,14 @@ const COLUMN_SPACING: u16 = 1;
 /// The narrowest useful note preview. With less room than this the column is left out: a few
 /// letters and a "…" would only be clutter.
 const MIN_PREVIEW_WIDTH: usize = 15;
+/// What goes between a title and its location.
+const LOCATION_SEPARATOR: &str = " · ";
+/// The least room a location is shortened into ("Elm St …"). With less, it's only shown if it
+/// fits whole ("Gym").
+const MIN_LOCATION_WIDTH: usize = 8;
+/// The most columns of a location that count when the inline view works out where the note
+/// previews start, so one long address can't push every preview off the screen.
+const MAX_COUNTED_LOCATION: usize = 24;
 
 /// Draws the main screen into `area`.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -80,8 +93,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     // section boxes share what's left according to the layout mode.
     let note_line = app
         .selected_item()
-        .and_then(|item| item.notes.clone())
-        .filter(|n| !n.is_empty())
+        .and_then(note_line_text)
         // The inline view shows notes in the rows, so this line would only repeat them.
         // So would the panel; but where the panel doesn't fit, the line stands in for it.
         .filter(|_| app.notes_view != NotesView::Inline && !show_panel);
@@ -134,8 +146,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     if show_panel {
         notes::draw(frame, notes_area, app);
     }
-    if let Some(note) = note_line {
-        let text = truncate(&format!(" notes: {note}"), notes_area.width as usize);
+    if let Some(text) = note_line {
+        let text = truncate(&text, notes_area.width as usize);
         frame.render_widget(
             Paragraph::new(Span::styled(
                 text,
@@ -147,6 +159,56 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         );
     }
     draw_footer(frame, footer_area, app.theme, narrow);
+}
+
+/// The line above the key hints for the selected item: " notes: …", with the location in front
+/// if it has one (" Elm St office · notes: …"), or just the location. `None` if it has
+/// neither, so the line takes no space.
+fn note_line_text(item: &Item) -> Option<String> {
+    let note = item.notes.as_deref().filter(|n| !n.is_empty());
+    match (view::location_text(item), note) {
+        (Some(location), Some(note)) => {
+            Some(format!(" {location}{LOCATION_SEPARATOR}notes: {note}"))
+        }
+        (Some(location), None) => Some(format!(" {location}")),
+        (None, Some(note)) => Some(format!(" notes: {note}")),
+        (None, None) => None,
+    }
+}
+
+/// The title cell of a row, `width` columns wide: the title, then the item's location in the
+/// theme's muted color if there's room for it.
+///
+/// The title is never shortened for the location: it's cut only where it wouldn't have fitted
+/// by itself, and then no room is left and the location isn't shown.
+fn title_cell(
+    title: &str,
+    title_style: Style,
+    item: &Item,
+    width: usize,
+    theme: &Theme,
+) -> Cell<'static> {
+    let mut spans = vec![Span::styled(truncate(title, width), title_style)];
+    if let Some(location) = view::location_text(item) {
+        // `saturating_sub` stops at 0 instead of going below it (which `usize` can't).
+        let room = width.saturating_sub(title.width() + LOCATION_SEPARATOR.width());
+        if room >= MIN_LOCATION_WIDTH || location.width() <= room {
+            spans.push(Span::styled(
+                format!("{LOCATION_SEPARATOR}{}", truncate(&location, room)),
+                Style::new().fg(color(theme.muted)),
+            ));
+        }
+    }
+    Cell::from(Line::from(spans))
+}
+
+/// How many columns a row's title and location want in the inline notes view: the whole title,
+/// and up to [`MAX_COUNTED_LOCATION`] columns of the location.
+fn wanted_title_width(title: &str, item: &Item) -> usize {
+    let location = view::location_text(item).map_or(0, |location| {
+        LOCATION_SEPARATOR.width() + location.width().min(MAX_COUNTED_LOCATION)
+    });
+    title.width() + location
 }
 
 /// Split layout: divides `height` lines into (tasks, events) halves. An odd line goes to Tasks.
@@ -242,7 +304,8 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
     let mut flexible_index = 2;
 
     // Inline notes: split the title's space into a title column just wide enough for the
-    // longest title (so no title is ever cut to make room) and a preview column with the rest.
+    // longest title and its location (so no title is ever cut to make room) and a preview
+    // column with the rest.
     // Every row uses the same split, so the previews start in one fixed column.
     let previews: Vec<Option<String>> = app.tasks.iter().map(view::note_preview).collect();
     let mut preview_w = None;
@@ -250,14 +313,16 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
         let longest_title = app
             .tasks
             .iter()
-            .map(|task| width_u16(&view::task_title(task, mode)))
+            .map(|task| wanted_title_width(&view::task_title(task, mode), task))
             .max()
             .unwrap_or(0);
-        preview_w = preview_width(title_w, usize::from(longest_title));
+        preview_w = preview_width(title_w, longest_title);
         if preview_w.is_some() {
             // The title becomes a fixed column, and the preview after it the flexible one.
-            title_w = usize::from(longest_title);
-            fixed.insert(2, longest_title);
+            // It fits in the terminal's width (a u16), or there would be no preview, so the
+            // conversion can't actually fail.
+            title_w = longest_title;
+            fixed.insert(2, u16::try_from(longest_title).unwrap_or(u16::MAX));
             flexible_index = 3;
         }
     }
@@ -285,7 +350,7 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
                     priority_icon(task.priority).get(mode),
                     prio_style,
                 )),
-                Cell::from(Span::styled(truncate(&title, title_w), title_style)),
+                title_cell(&title, title_style, task, title_w, theme),
             ];
             if let Some(width) = preview_w {
                 // A task without a note gets an empty cell, which keeps the columns lined up.
@@ -391,10 +456,13 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
                     None => Cell::from(""),
                 });
             }
-            cells.push(Cell::from(Span::styled(
-                truncate(&row.item.title, title_w),
+            cells.push(title_cell(
+                &row.item.title,
                 Style::new().fg(color(theme.fg)),
-            )));
+                &row.item,
+                title_w,
+                theme,
+            ));
             if show_dates {
                 cells.push(date_cell(row.target, app.today, theme));
             }
@@ -576,7 +644,7 @@ mod column_tests {
     use zerohour_core::clock::TimeFormat;
     use zerohour_core::db::{Db, settings_keys};
     use zerohour_core::icons::IconMode;
-    use zerohour_core::model::{Item, Kind};
+    use zerohour_core::model::Kind;
 
     /// "Now" for these tests: Fri Oct 9 2026, 00:30 local, so the labels are predictable.
     fn now() -> NaiveDateTime {
@@ -891,7 +959,7 @@ mod notes_tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use zerohour_core::db::{Db, settings_keys};
-    use zerohour_core::model::{Item, Kind};
+    use zerohour_core::model::Kind;
 
     /// The first task's note, long enough to be cut at every width tested.
     const LONG_NOTE: &str = "Ask for the quiet room at the back, bring the signed form and \
@@ -1123,5 +1191,132 @@ mod notes_tests {
         });
         let [off, inline] = views.each_mut().map(|app| screen(app, 120, 24));
         assert_eq!(off, inline);
+    }
+
+    /// Three appointments with the same title at different places, one of them an event.
+    fn app_with_locations(notes_view: NotesView) -> App {
+        let mut app = app_with_notes(notes_view);
+        let places = ["Elm St office", "Oak Ave office, 2nd floor, room 210"];
+        for (task, place) in app.tasks.iter_mut().zip(places) {
+            task.title = "Doctor appointment".into();
+            task.location = Some(place.into());
+        }
+        app.events[0].item.title = "Doctor appointment".into();
+        app.events[0].item.location = Some("Main hospital".into());
+        app
+    }
+
+    #[test]
+    fn the_location_follows_the_title_in_every_notes_view_and_width() {
+        for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
+            for width in [50, 80, 120, 200] {
+                let rows = screen(&mut app_with_locations(view), width, 24);
+                let context = format!("{view:?} at {width}:\n{}", rows.join("\n"));
+                for place in ["Elm St office", "Oak Ave", "Main hospital"] {
+                    let text = format!("Doctor appointment · {place}");
+                    assert!(rows.iter().any(|r| r.contains(&text)), "{text:?} {context}");
+                }
+                // The long one is cut with "…" where it doesn't fit, before the due text.
+                let long = row_with(&rows, "· Oak Ave");
+                let whole = long.contains("Oak Ave office, 2nd floor, room 210");
+                assert!(whole || long.contains('…'), "{context}");
+                assert!(
+                    long.contains("4d"),
+                    "the due text is still there: {context}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_location_never_costs_a_title_or_moves_a_column() {
+        for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
+            for width in [50, 60, 80, 120, 200] {
+                let mut plain = app_with_locations(view);
+                for task in &mut plain.tasks {
+                    task.location = None;
+                }
+                let plain = screen(&mut plain, width, 24);
+                let with = screen(&mut app_with_locations(view), width, 24);
+                // The third task has no location: its title and due text stay where they are.
+                let (a, b) = (
+                    row_with(&plain, "Pick up the parcel"),
+                    row_with(&with, "Pick up the parcel"),
+                );
+                assert_eq!(column(a, "5d"), column(b, "5d"), "{view:?} at {width}");
+            }
+        }
+        // A title that fills the column is shown whole, without its location.
+        let mut app = app_with_locations(NotesView::Off);
+        let title = "x".repeat(34); // exactly the title column at 50 columns
+        app.tasks[0].title = title.clone();
+        let rows = screen(&mut app, 50, 24);
+        assert!(row_with(&rows, &title).contains("3d"));
+        assert!(!row_with(&rows, &title).contains('·'));
+    }
+
+    #[test]
+    fn a_location_needs_useful_room_unless_it_fits_whole() {
+        let shown = |title_len: usize, location: &str| {
+            let mut app = app_with_locations(NotesView::Off);
+            app.tasks[0].title = "x".repeat(title_len);
+            app.tasks[0].location = Some(location.into());
+            // The title column is 34 wide at 50 columns.
+            row_with(&screen(&mut app, 50, 24), "xxx").to_string()
+        };
+        // 34 - 23 - 3 = 8 columns left: shortened into them. One less: left out.
+        assert!(shown(23, "Elm St office").contains("· Elm St …"));
+        assert!(!shown(24, "Elm St office").contains('·'));
+        // A short one still shows when all of it fits.
+        assert!(shown(28, "Gym").contains("· Gym"));
+        assert!(!shown(29, "Gym").contains('·'));
+    }
+
+    #[test]
+    fn inline_previews_start_after_the_locations_and_a_long_one_counts_only_partly() {
+        let mut app = app_with_locations(NotesView::Inline);
+        app.tasks[1].location = Some("a very long address ".repeat(8));
+        let rows = screen(&mut app, 120, 24);
+        let long = row_with(&rows, "a very long");
+        let noted = row_with(&rows, "Elm St office");
+        // 18 for the title, 3 for the separator, 24 counted, then the usual 2 blanks.
+        let start = column(noted, "Doctor") + 18 + 3 + 24 + 2;
+        assert_eq!(column(noted, "Ask for"), start);
+        assert_eq!(column(long, "…"), start - 3, "the location ends its column");
+    }
+
+    #[test]
+    fn the_line_above_the_keys_names_the_location_first() {
+        let mut app = app_with_locations(NotesView::Off);
+        // Selected: a task with a location and a note.
+        let rows = screen(&mut app, 120, 24);
+        assert!(
+            rows[21].contains(" Elm St office · notes: Ask for"),
+            "{}",
+            rows[21]
+        );
+        // A location without a note: just the location, in full.
+        app.selected = 1;
+        let rows = screen(&mut app, 120, 24);
+        assert!(rows[21].contains(" Oak Ave office, 2nd floor, room 210 "));
+        assert!(!rows[21].contains("notes:"));
+        // The inline view has no such line.
+        app.notes_view = NotesView::Inline;
+        let rows = screen(&mut app, 120, 24);
+        assert!(!rows[21].contains("Oak Ave"), "{}", rows[21]);
+    }
+
+    #[test]
+    fn detail_shows_the_location_between_the_date_and_the_note() {
+        let mut app = app_with_locations(NotesView::Detail);
+        let rows = screen(&mut app, 80, 24);
+        assert!(rows[16].contains("Sun Oct 11 2026"));
+        assert!(rows[17].contains("Location: Elm St office"), "{}", rows[17]);
+        assert!(rows[18].contains("Ask for the quiet room"));
+        // The panel keeps its height: the boxes above are where they are without a location.
+        app.selected = 2;
+        let without = screen(&mut app, 80, 24);
+        assert_eq!(rows[..15], without[..15]);
+        assert!(without[17].contains("Locker 12"));
     }
 }
