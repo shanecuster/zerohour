@@ -4,8 +4,22 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 ### Added
 
+- **Location**: an optional line of free text on tasks and events (an address, an office name), so
+  appointments with the same title can be told apart. The *Location* row is just above *Notes* in the
+  add/edit dialog and takes up to 200 characters; a pasted address is put on one line. The list shows
+  it muted after the title ("Doctor appointment · Elm St office") in every notes view, only in the
+  space the title leaves; the detail panel and the line above the key hints show it too. Reminders
+  name it: "Due 2:00 PM · Elm St office". It's only text: nothing looks it up or uses your position.
+- Database schema version 7 adds the `location` column, empty on existing items. Items with a
+  location sync as document `v: 6`, so older builds skip just those items with the "need a newer
+  zerohour" note; items without one keep their format.
+- **Skipped items arrive by themselves after an update**: the first sync of a build that reads a newer
+  document format compares everything with the server once, so items the older build skipped no longer
+  need *Reset sync state*. Your data and changes that haven't synced yet are kept.
 - **Notes views**: `N` cycles how the main screen shows notes, saved as `notes_view` (`off` by
   default, which looks exactly as before). *Inline* previews each task's note in its row, between the
   title and the date: the first line only, muted, starting in one fixed column, and left out when the

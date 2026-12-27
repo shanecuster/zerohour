@@ -108,6 +108,7 @@ Every row is built for future sync from day one:
 - `deleted`: bool (soft delete, so deletions can sync later)
 - `end_date`: optional date (schema 6). Events: the last day of a range that starts on `date`, with a daily reminder on each day of it; a repeating event's range repeats with it (yearly ones keep their calendar dates). Repeating tasks: the last day the series repeats ("until"). Ignored on one-off tasks.
 - `reminders_stopped_for`: optional date (events with an end date, schema 5): the first day of the range whose daily reminders the user stopped. Counts only while it equals the start of the current range, so it never needs clearing at roll-over. This is the approved deviation in section 2.
+- `location`: optional string (schema 7). Where a task or event takes place: one line of free text, at most 200 characters.
 - (Schema 5 also added `remind_days_before`, from a test build of an earlier design. It is unused and stays NULL.)
 
 `RepeatRule`:

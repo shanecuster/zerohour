@@ -19,6 +19,7 @@ Add Christmas once and it counts down every year: after the date passes, it roll
 - **Events that run for days, with a daily reminder.** Give an event an end date (Advent of Cyber, Dec 1 to Dec 24, every year) and it reminds you once a day through the range. `Space` stops that for the year; next year's range comes back on its own.
 - **Due times.** Give a task a time ("2pm") and it shows "today 2:00 PM · in 3h", then "today 2:00 PM" once that time comes. It's only overdue when the day is over. 12- or 24-hour clock.
 - **Calendar picker** for dates and end dates (Ctrl+D or F2), with the keyboard or a mouse click. Typing dates still works.
+- **Locations.** An optional address or office name on any task or event, shown after the title and in reminders, so three doctor appointments don't look the same.
 - **Priorities and notes** on every item. `N` chooses how notes show: one line for the selected item, a preview in each task row, or a panel with the whole note.
 - **Statistics.** Completions per week, streaks, overdue count, and more, with a bar chart.
 - **Themes.** Everforest, Dracula, Gruvbox, Catppuccin, Nord, Solarized, Tokyo Night, with a live-preview picker.
@@ -130,6 +131,14 @@ In the calendar: arrows or `h` `j` `k` `l` move by day/week, `PgUp` / `PgDn` by 
 `w` switches the first day of the week (Sunday or Monday), `Enter` picks, `Esc` closes.
 A mouse click on a day picks it, and the scroll wheel changes the month.
 
+### Locations
+
+**Location** in the add/edit dialog is one optional line of text, up to 200 characters: an address, an
+office name, "back entrance". The list shows it after the title, as far as there's room
+("Doctor appointment · Elm St office"); a title is never shortened for it. See it in full in the detail
+panel (`N`), or with `e`. A reminder for the item names it too: "Due 2:00 PM · Elm St office".
+zerohour doesn't look the text up on a map or use your position.
+
 ### Due times, weekday and nth-weekday repeats
 
 - A **due time** is optional and needs a due date. Type `2pm`, `2:30 pm`, `14:30`, or `noon`.
@@ -155,7 +164,10 @@ Options:
 Your data is stored in `~/.local/share/zerohour/zerohour.db`.
 
 **Upgrading:** new versions update the database automatically and keep your data
-(schema version 4 adds a small table for desktop reminders; 5 and 6 add end dates and the "stopped for this year" mark).
+(schema version 4 adds a small table for desktop reminders; 5 and 6 add end dates and the "stopped for this year" mark; 7 adds locations).
+Back up the file first if you like. If the [reminder timer](#desktop-reminders) is running, stop it before
+installing: it runs the new version within a minute, and that updates the database.
+Don't go back to an older version once you use locations with sync: editing such an item there removes its location everywhere.
 Version 5 came from a test build of an earlier design; one of its columns (`remind_days_before`) is unused and stays empty.
 Going back is limited: once you've used a weekday or nth-weekday repeat, an older version of zerohour can't open that database
 (it reports "bad data" instead of guessing). Keep a copy of the file before upgrading if you might go back.
@@ -310,11 +322,14 @@ itself is encrypted (Tailscale, WireGuard, a VPN).
 - Completing the same repeating task on two offline devices creates one next instance, not two.
 
 Items with a due time or a weekday repeat are stored on the server in a newer format (`v: 2`), items with an
-nth-weekday repeat in the format after that (`v: 3`), and items with an end date (or a stop) in `v: 5`
-(`v: 4` was only used by a test build).
-Until a device has been updated, it skips those items entirely: update the phone before relying on end dates there.
+nth-weekday repeat in the format after that (`v: 3`), items with an end date (or a stop) in `v: 5`
+(`v: 4` was only used by a test build), and items with a location in `v: 6`.
+Until a device has been updated, it skips those items entirely: update every device, the phone included, before relying on end dates or locations.
+Adding a location to an item an older device already has leaves its old copy there: later changes (a new date, say) don't reach it,
+and if you edit that old copy, it can replace the newer one after the update, without the location.
 A device running an older zerohour skips just those items and shows "N synced item(s) need a newer zerohour"; everything else keeps syncing.
-After updating that device, an item it skipped arrives the next time it's edited, or right away after *Reset sync state*.
+After updating that device, the items it skipped arrive with its first sync, which compares everything once by itself.
+(Versions before 0.2.0 needed *Reset sync state* for that.)
 Update every device to use these features everywhere.
 
 ### Where the password is kept
