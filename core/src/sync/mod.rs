@@ -58,6 +58,9 @@ pub mod keys {
     pub const SINCE: &str = "sync.since";
     /// Which server + database the checkpoint and revs belong to (see `SyncSettings::remote_key`).
     pub const REMOTE: &str = "sync.remote";
+    /// The document format (`doc::DOC_VERSION`) this database last synced with. When a build
+    /// with another one syncs, it compares everything once (see `engine::sync_with`).
+    pub const DOC_FORMAT: &str = "sync.doc_format";
     /// When the last successful sync finished (RFC 3339 UTC).
     pub const LAST_OK: &str = "sync.last_ok";
 }
