@@ -200,6 +200,9 @@ pub mod settings_keys {
     pub const TIME_FORMAT: &str = "time_format";
     /// The big "zerohour" title on the main screen: "on" (default) or "off".
     pub const BANNER: &str = "banner";
+    /// How the main screen shows notes: "off" (default: one line for the selected item),
+    /// "inline" (a preview in each task row) or "detail" (a panel for the selected item).
+    pub const NOTES_VIEW: &str = "notes_view";
     /// Reminders master switch: "on" or "off" (default). See `reminders.rs`.
     pub const REMINDERS_ENABLED: &str = "reminders.enabled";
     /// Minutes before a timed task's due time for an extra, earlier reminder: "0" (default,

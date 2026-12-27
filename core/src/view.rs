@@ -269,6 +269,65 @@ pub fn repeat_text(item: &Item, mode: IconMode) -> String {
     }
 }
 
+/// A one-line preview of an item's note for a list row, or `None` if it has no note.
+///
+/// It's the first line that isn't blank. When more text follows on later lines the preview
+/// ends in " …", so you can tell there is more to read. The UI still has to shorten it to the
+/// room it has.
+pub fn note_preview(item: &Item) -> Option<String> {
+    // `as_deref` borrows the `Option<String>` as an `Option<&str>`; `?` returns `None` early
+    // when there is no note.
+    let note = item.notes.as_deref()?;
+    // An iterator over the lines that have text. `next()` takes them one at a time, so it has
+    // to be `mut`: asking for a line moves the iterator on.
+    let mut lines = note.lines().filter(|line| !line.trim().is_empty());
+    let first = lines.next()?;
+    // Splitting on whitespace and joining again turns tabs and runs of spaces into single
+    // spaces, so nothing in the note can upset the column layout.
+    let mut preview = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    if lines.next().is_some() {
+        preview.push_str(" …");
+    }
+    Some(preview)
+}
+
+/// The date and repeat of an item in full, for a detail view:
+/// "Thu Oct 15 2026 · 2:00 PM · ↻ Mon–Thu", or "No date".
+///
+/// Unlike the list columns, dates are never shortened here, so the year is always shown.
+/// Repeating events show their next occurrence (the date the list counts down to), and events
+/// with an end date show the whole range: "Tue Dec 01 2026 – Thu Dec 24 2026".
+pub fn when_text(item: &Item, today: NaiveDate, mode: IconMode, time_format: TimeFormat) -> String {
+    // Collect the parts that apply, then join them with a "·".
+    let mut parts = Vec::new();
+
+    // The date. The three cases: an event with a range, an event, and a task.
+    let date = match (event_range(item, today), item.kind) {
+        (Some(range), _) => Some(format!(
+            "{} – {}",
+            long_date(range.start),
+            long_date(range.end)
+        )),
+        (None, Kind::Event) => event_target(item, today).map(long_date),
+        (None, Kind::Task) => item.date.map(long_date),
+    };
+    parts.push(date.unwrap_or_else(|| "No date".to_string()));
+
+    // The due time and the "until" date only mean something on tasks (see `Item`).
+    let is_task = item.kind == Kind::Task;
+    if let Some(time) = item.due_time.filter(|_| is_task) {
+        parts.push(format_time(time, time_format));
+    }
+    if item.repeat.is_repeating() {
+        let mut repeat = repeat_text(item, mode);
+        if let Some(end) = item.end_date.filter(|_| is_task) {
+            repeat.push_str(&format!(" until {}", long_date(end)));
+        }
+        parts.push(repeat);
+    }
+    parts.join(" · ")
+}
+
 /// The "due in 3d" text for a task, and which color slot to draw it in.
 ///
 /// `narrow` gives the short forms ("3d", "tmrw") used under 60 columns and on the phone.
@@ -984,5 +1043,63 @@ mod tests {
             task_title_slot(&task("x", Some(1), None, Priority::Low), now()),
             Slot::Fg
         );
+    }
+
+    #[test]
+    fn note_preview_is_the_first_line_with_text() {
+        let mut item = task("t", None, None, Priority::Low);
+        let mut preview = |notes: Option<&str>| {
+            item.notes = notes.map(str::to_string);
+            note_preview(&item)
+        };
+        // No note, or only blank space: nothing to show.
+        assert_eq!(preview(None), None);
+        assert_eq!(preview(Some("")), None);
+        assert_eq!(preview(Some("  \n\t\n")), None);
+        // One line, with its spacing tidied up.
+        assert_eq!(
+            preview(Some("bring\tthe  form ")).unwrap(),
+            "bring the form"
+        );
+        // More lines: the first one with text, marked as having more.
+        assert_eq!(preview(Some("\nfirst\nsecond")).unwrap(), "first …");
+        assert_eq!(preview(Some("only\n\n")).unwrap(), "only");
+    }
+
+    #[test]
+    fn when_text_shows_the_full_date_time_and_repeat() {
+        let text = |item: &Item, format| when_text(item, now().date(), IconMode::Unicode, format);
+        let mut item = task("t", None, None, Priority::Low);
+        assert_eq!(text(&item, TimeFormat::Hour12), "No date");
+
+        // A repeating, timed task, in both clock formats, then with an end date.
+        item = task("t", Some(3), Some((14, 0)), Priority::Low);
+        item.repeat = RepeatRule::Weekly;
+        assert_eq!(
+            text(&item, TimeFormat::Hour12),
+            "Mon Oct 12 2026 · 2:00 PM · ↻ weekly"
+        );
+        item.end_date = NaiveDate::from_ymd_opt(2026, 12, 24);
+        assert_eq!(
+            text(&item, TimeFormat::Hour24),
+            "Mon Oct 12 2026 · 14:00 · ↻ weekly until Thu Dec 24 2026"
+        );
+    }
+
+    #[test]
+    fn when_text_follows_an_events_next_occurrence_and_range() {
+        let text =
+            |item: &Item| when_text(item, now().date(), IconMode::Unicode, TimeFormat::Hour12);
+        // Stored in 2020; the list counts down to this year's, so the detail shows that too.
+        let mut item = event("Christmas", 0, false);
+        item.date = NaiveDate::from_ymd_opt(2020, 12, 25);
+        item.repeat = RepeatRule::Yearly;
+        assert_eq!(text(&item), "Fri Dec 25 2026 · ↻ yearly");
+        // With an end date: both ends of this year's range, and no "until".
+        item.date = NaiveDate::from_ymd_opt(2020, 12, 1);
+        item.end_date = NaiveDate::from_ymd_opt(2020, 12, 24);
+        assert_eq!(text(&item), "Tue Dec 01 2026 – Thu Dec 24 2026 · ↻ yearly");
+        // One-off: just its date.
+        assert_eq!(text(&event("Trip", 1, false)), "Sat Oct 10 2026");
     }
 }
