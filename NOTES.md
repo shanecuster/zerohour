@@ -1024,6 +1024,8 @@ view, and everything under 100 columns, didn't change.
 ### Rules worth knowing
 
 - **Who gives way:** notes keep 15 columns. The location shrinks first (30 down to 8), then the title.
+- **The gap between columns** is 2 blanks, 3 from 140 columns and 4 from 180. It goes back to 2 before
+  any column has to give way (`preferred_gap` and `fitting_gap` in `grid.rs`).
 - **Titles** are shown whole as long as the notes keep 30 columns. Below that they're limited to 40.
 - **The widths come from all items,** also the ones scrolled off, so scrolling moves nothing. Adding or
   finishing an item can: the time column is as wide as the longest time in either list.

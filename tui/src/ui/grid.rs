@@ -15,8 +15,11 @@
 //!
 //! All items are measured, not just the rows on screen, so nothing moves while you scroll.
 //!
-//! **When there isn't room for everything** (see [`share`]): the notes always keep a useful
-//! minimum, the location column gives way first, and the titles last.
+//! The blank gap between the columns grows with the terminal (see [`preferred_gap`]).
+//!
+//! **When there isn't room for everything**, the gap goes back to its minimum first (see
+//! [`fitting_gap`]). After that (see [`share`]) the notes always keep a useful minimum, the
+//! location column gives way first, and the titles last.
 
 use ratatui::layout::Constraint;
 use ratatui::style::Style;
@@ -50,9 +53,9 @@ const ROOMY_NOTES: usize = 30;
 const MIN_NOTES: usize = 15;
 /// The narrowest time column, so it doesn't change width for every short text.
 const MIN_TIME: usize = 13;
-/// Blank columns after the title, the location and the time. Two, because a full column with
-/// only one blank after it would read as one text with the next.
-const GAP: usize = 2;
+/// The fewest blank columns between two text columns. Two, because a full column with only one
+/// blank after it would read as one text with the next.
+const MIN_GAP: usize = 2;
 
 /// One task or event, ready to be measured and drawn.
 ///
@@ -106,12 +109,16 @@ pub struct Grid {
     time: usize,
     /// The notes: everything that's left, up to the edge of the box.
     notes: usize,
+    /// The blank columns after the title, the location, the date and the time.
+    gap: usize,
 }
 
 impl Grid {
-    /// Picks the column widths for rows of `width` columns, from the items of both lists, with
-    /// or without a date column.
-    pub fn new(width: usize, show_dates: bool, tasks: &[GridItem], events: &[GridItem]) -> Grid {
+    /// Picks the column widths for rows of `width` columns, from the items of both lists.
+    ///
+    /// `terminal_width` is the whole terminal's width. It decides whether there's a date column
+    /// and how wide the gaps would like to be.
+    pub fn new(width: usize, terminal_width: u16, tasks: &[GridItem], events: &[GridItem]) -> Grid {
         // A closure that gives the largest value of some measurement over all items. `fn(..)`
         // is the type of a plain function, so the measurement can be passed in like a value.
         let widest = |measure: fn(&GridItem) -> usize| {
@@ -126,25 +133,30 @@ impl Grid {
         let longest_location = widest(|item| item.location.width());
         let has_notes = widest(|item| usize::from(item.note.is_some())) > 0;
 
-        // The date column has a fixed width, and one blank after it like in the other layout.
-        let date = if show_dates {
+        // The date column has a fixed width, and is only there on a wide enough terminal.
+        let date = if terminal_width >= GRID_DATE_WIDTH {
             usize::from(DATE_WIDTH)
         } else {
             0
         };
-        let date_and_blank = if show_dates { date + 1 } else { 0 };
+        let longest_title = widest(GridItem::title_width);
 
-        // What the title, location and notes can divide: the row without the other columns,
-        // the single blanks after the two icons, and the gaps after the title and the time
-        // (and after the location, if that column is there).
-        let gaps = 2 + 2 * GAP + if longest_location > 0 { GAP } else { 0 };
-        let space = width.saturating_sub(marker + mark + date_and_blank + time + gaps);
-        let (title, location, notes) = share(
+        // The gap comes after the title and the time, and after the location and the date if
+        // those columns are there. (`usize::from` turns `true` into 1 and `false` into 0.)
+        let gap_count = 2 + usize::from(longest_location > 0) + usize::from(date > 0);
+        // What the title, location and notes can divide with a given gap: the row without the
+        // other columns, the single blanks after the two icons, and the gaps.
+        let space =
+            |gap: usize| width.saturating_sub(marker + mark + date + time + 2 + gap_count * gap);
+        let gap = fitting_gap(
+            preferred_gap(terminal_width),
             space,
-            widest(GridItem::title_width),
+            longest_title,
             longest_location,
             has_notes,
         );
+        let (title, location, notes) =
+            share(space(gap), longest_title, longest_location, has_notes);
         Grid {
             marker,
             mark,
@@ -153,28 +165,32 @@ impl Grid {
             date,
             time,
             notes,
+            gap,
         }
     }
 
     /// The table's column widths, in the order [`Grid::row`] makes the cells.
     ///
-    /// The table itself puts one blank between columns. The title, location and time columns
-    /// are one wider than their text can be, which makes that [`GAP`].
+    /// The table itself puts one blank between columns. The text columns are wider than their
+    /// text can be by the rest of the gap.
     pub fn constraints(&self) -> Vec<Constraint> {
         // The widths fit in a terminal's width (a `u16`), so the fallback is never used.
         let length = |width: usize| Constraint::Length(u16::try_from(width).unwrap_or(u16::MAX));
+        // The part of the gap that belongs to the column before it. The gap is at least
+        // `MIN_GAP`, so this can't go below zero.
+        let padding = self.gap - 1;
         let mut out = vec![
             length(self.marker),
             length(self.mark),
-            length(self.title + GAP - 1),
+            length(self.title + padding),
         ];
         if self.location > 0 {
-            out.push(length(self.location + GAP - 1));
+            out.push(length(self.location + padding));
         }
         if self.date > 0 {
-            out.push(length(self.date));
+            out.push(length(self.date + padding));
         }
-        out.push(length(self.time + GAP - 1));
+        out.push(length(self.time + padding));
         // The notes take whatever is left.
         out.push(Constraint::Fill(1));
         out
@@ -216,6 +232,46 @@ impl Grid {
         cells.push(Cell::from(Span::styled(note, muted)));
         Row::new(cells)
     }
+}
+
+/// The gap between columns a terminal of this width would like: more air on a wider one.
+fn preferred_gap(terminal_width: u16) -> usize {
+    // Range patterns: `..140` is everything below 140, `140..180` is 140 up to and including
+    // 179, and `_` is the rest.
+    match terminal_width {
+        ..140 => MIN_GAP,
+        140..180 => 3,
+        _ => 4,
+    }
+}
+
+/// The widest gap, from `preferred` down to [`MIN_GAP`], that costs no text: every title is
+/// whole, the location column is as wide as it wants to be, and the notes keep their minimum.
+/// If even the smallest gap can't do that, it's the smallest, and [`share`] shrinks the columns.
+///
+/// `space` gives what the title, location and notes can divide with a certain gap. It's a
+/// closure, passed in so the search can try several gaps; `impl Fn(usize) -> usize` accepts any
+/// function or closure of that shape. The other values are the ones [`share`] takes.
+fn fitting_gap(
+    preferred: usize,
+    space: impl Fn(usize) -> usize,
+    longest_title: usize,
+    longest_location: usize,
+    has_notes: bool,
+) -> usize {
+    let costs_nothing = |gap: usize| {
+        let (title, location, notes) =
+            share(space(gap), longest_title, longest_location, has_notes);
+        title == longest_title
+            && location == longest_location.min(MAX_LOCATION)
+            && (!has_notes || notes >= MIN_NOTES)
+    };
+    // `..=` includes the last number, and `rev` tries the widest gap first. `find` stops at
+    // the first one that passes; it lends out each number, and `|&gap|` copies it.
+    (MIN_GAP..=preferred)
+        .rev()
+        .find(|&gap| costs_nothing(gap))
+        .unwrap_or(MIN_GAP)
 }
 
 /// Divides `space` columns over the title, location and notes, in that order.
@@ -327,9 +383,55 @@ mod tests {
             note: Some("n".repeat(200)),
         };
         // Two borders and the row's own borders and padding take 6 columns.
-        let grid = Grid::new(usize::from(GRID_DATE_WIDTH) - 6, true, &[item], &[]);
+        let grid = Grid::new(
+            usize::from(GRID_DATE_WIDTH) - 6,
+            GRID_DATE_WIDTH,
+            &[item],
+            &[],
+        );
         assert_eq!((grid.title, grid.location), (TITLE_CAP, MAX_LOCATION));
         assert_eq!((grid.date, grid.time), (11, 23));
         assert!(grid.notes >= MIN_NOTES, "{grid:?}");
+        // The 90-column title is cut, so the gap has already given way.
+        assert_eq!(grid.gap, MIN_GAP);
+    }
+
+    #[test]
+    fn the_preferred_gap_grows_at_140_and_180_columns() {
+        for (width, gap) in [(100, 2), (139, 2), (140, 3), (179, 3), (180, 4), (200, 4)] {
+            assert_eq!(preferred_gap(width), gap, "at {width}");
+        }
+    }
+
+    #[test]
+    fn the_gap_shrinks_before_the_notes_go_under_their_minimum() {
+        // Four gaps in 100 columns: 84 to divide with a gap of 4, 88 with 3 and 92 with 2.
+        let space = |gap: usize| 100 - 4 * gap;
+        // The title and location want `title` + 30, and the notes at least 15.
+        let gap = |title: usize| fitting_gap(4, space, title, 30, true);
+        assert_eq!(gap(39), 4); // 39 + 30 + 15 = 84
+        assert_eq!(gap(40), 3); // 85: too much for a gap of 4
+    }
+
+    #[test]
+    fn the_gap_shrinks_before_a_title_or_location_is_cut() {
+        // A title over the cap is whole only while the notes keep 30 columns: 60 + 10 + 30.
+        let gap = |total: usize| fitting_gap(4, |gap| total - 4 * gap, 60, 10, true);
+        assert_eq!(gap(116), 4);
+        assert_eq!(gap(115), 3);
+        assert_eq!(gap(112), 3);
+        assert_eq!(gap(111), 2);
+        // Under 108 the title is cut at any gap, so the gap stays at its minimum.
+        assert_eq!(gap(107), 2);
+
+        // The location, with no notes that could give way: 30 + 30.
+        let gap = |total: usize| fitting_gap(4, |gap| total - 4 * gap, 30, 30, false);
+        assert_eq!(gap(76), 4);
+        assert_eq!(gap(75), 3);
+        assert_eq!(gap(71), 2);
+        // A location over its own maximum is always cut, which doesn't cost the gap anything.
+        assert_eq!(fitting_gap(4, |_| 200, 30, 90, true), 4);
+        // The gap never grows past what the terminal's width asks for.
+        assert_eq!(fitting_gap(2, |_| 200, 30, 30, true), 2);
     }
 }

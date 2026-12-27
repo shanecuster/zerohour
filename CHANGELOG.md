@@ -4,17 +4,6 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
-### Changed
-
-- **Shared columns on wide terminals**: from 100 columns, the inline and detail notes views show Tasks
-  and Events in one grid: title, location, time, notes. Event times line up under task times, events
-  show their notes in the list, and notes run to the edge of the window. The time column is as wide as
-  the longest time in either list. Notes keep at least 15 columns: the location shrinks first (to 8),
-  then the title. A title is only limited to 40 columns when the notes would otherwise get under 30.
-  From 140 columns there's a date column. In the grid the priority is only its icon, and an event's
-  repeat label follows its title. The off view, and all views under 100 columns, look as before. No
-  database or sync change.
-
 ## [0.2.0] - 2026-12-27
 
 ### Added
@@ -123,6 +112,16 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
+- **Shared columns on wide terminals**: from 100 columns, the inline and detail notes views show Tasks
+  and Events in one grid: title, location, time, notes. Event times line up under task times, events
+  show their notes in the list, and notes run to the edge of the window. The time column is as wide as
+  the longest time in either list. Notes keep at least 15 columns: the location shrinks first (to 8),
+  then the title. A title is only limited to 40 columns when the notes would otherwise get under 30.
+  From 140 columns there's a date column. In the grid the priority is only its icon, and an event's
+  repeat label follows its title. The off view, and all views under 100 columns, look as before. No
+  database or sync change.
+- **Wider gaps between those columns on wide terminals**: 2 blanks under 140 columns, 3 from 140 and 4
+  from 180. When space is short the gap goes back to 2 before a note, location or title loses room.
 - **Task order**: the next task due is at the top. Overdue tasks come first (the longest overdue
   on top), then by due date and time (on the same day, tasks with a time first), then by priority,
   then the oldest first; tasks without a date are last. Previously priority came first. The

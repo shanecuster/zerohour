@@ -34,8 +34,8 @@
 //!
 //! **Grid**: in the inline and detail views on terminals of [`GRID_WIDTH`]+ columns, both boxes
 //! share one set of columns instead (title, location, time, notes; see `grid.rs`), and events
-//! show their notes too. The date column is there from [`GRID_DATE_WIDTH`] columns. The priority is then only the icon, and an event's repeat label
-//! follows its title.
+//! show their notes too. From 140 columns there's a date column as well. The priority is only
+//! the icon there, and an event's repeat label follows its title.
 //!
 //! **Narrow mode** (under [`NARROW_WIDTH`] columns): the priority text, repeat label and date
 //! columns are dropped, countdowns get shorter ("3d"), and long titles end in `…`.
@@ -52,12 +52,12 @@ use zerohour_core::model::{Item, Priority};
 use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
 
-use super::grid::{GRID_DATE_WIDTH, GRID_WIDTH, Grid, GridItem};
+use super::grid::{GRID_WIDTH, Grid, GridItem};
 use super::{NARROW_WIDTH, banner, color, notes, screen_block, truncate, width_u16};
 use crate::app::{App, LayoutMode, NotesView};
 
 /// From this width up, an extra column shows the actual date ("Fri Dec 25"). The grid has
-/// its own, higher limit: [`GRID_DATE_WIDTH`].
+/// its own, higher limit: [`super::grid::GRID_DATE_WIDTH`].
 const DATE_COLUMN_WIDTH: u16 = 90;
 /// Width of the date column: "Thu Oct 08" (this year) or "Oct 07 2027" (other years).
 pub(super) const DATE_WIDTH: u16 = 11;
@@ -152,9 +152,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     // so switching between those two moves no column. `unzip` splits the pair into two
     // `Option`s: both `Some` with the grid, both `None` without it.
     let use_grid = app.notes_view != NotesView::Off && area.width >= GRID_WIDTH;
-    let grid_dates = area.width >= GRID_DATE_WIDTH;
     let (task_grid, event_grid) = use_grid
-        .then(|| grid_rows(app, inner.width, grid_dates))
+        .then(|| grid_rows(app, inner.width, area.width))
         .unzip();
     draw_tasks(frame, tasks_area, app, narrow, show_dates, task_grid);
     draw_events(frame, events_area, app, narrow, show_dates, event_grid);
@@ -270,10 +269,10 @@ struct GridRows {
 
 /// Lays out both lists in one grid, for section boxes `box_width` columns wide, with or without
 /// a date column. Returns the tasks' rows and the events' rows.
-fn grid_rows(app: &App, box_width: u16, show_dates: bool) -> (GridRows, GridRows) {
+fn grid_rows(app: &App, box_width: u16, terminal_width: u16) -> (GridRows, GridRows) {
     let tasks: Vec<GridItem> = app.tasks.iter().map(|t| task_grid_item(t, app)).collect();
     let events: Vec<GridItem> = app.events.iter().map(|e| event_grid_item(e, app)).collect();
-    let grid = Grid::new(row_width(box_width), show_dates, &tasks, &events);
+    let grid = Grid::new(row_width(box_width), terminal_width, &tasks, &events);
     // `into_iter` hands over the items themselves, so `row` can move their texts into cells.
     let lay_out = |items: Vec<GridItem>| GridRows {
         rows: items
@@ -1458,8 +1457,21 @@ mod notes_tests {
     /// The views that use the grid on a wide terminal.
     const GRID_VIEWS: [NotesView; 2] = [NotesView::Inline, NotesView::Detail];
 
-    /// Terminal widths to check the grid at, including its first one.
-    const GRID_WIDTHS: [u16; 5] = [100, 120, 139, 140, 200];
+    /// Terminal widths to check the grid at, including its first one and those on both sides of
+    /// each change (the date column, and the gap between columns).
+    const GRID_WIDTHS: [u16; 7] = [100, 120, 139, 140, 179, 180, 200];
+
+    /// The blanks expected between the columns at a terminal width, when there's room.
+    fn gap_at(width: u16) -> String {
+        let blanks = if width < 140 {
+            2
+        } else if width < 180 {
+            3
+        } else {
+            4
+        };
+        " ".repeat(blanks)
+    }
 
     #[test]
     fn tasks_and_events_line_up_in_the_grid() {
@@ -1493,8 +1505,9 @@ mod notes_tests {
                 assert_eq!(column(task, "due in"), column(timed, "today "), "{context}");
                 assert_eq!(column(task, "Ask"), column(event, "Pack"), "{context}");
                 assert_eq!(column(task, "Ask"), column(timed, "Locker"), "{context}");
-                // The timed text is whole, with two blanks after it.
-                assert!(timed.contains("in 14h  Locker"), "{context}");
+                // The timed text is whole, with exactly the gap after it.
+                let expected = format!("in 14h{}Locker", gap_at(width));
+                assert!(timed.contains(&expected), "{context}");
                 // The priority is only an icon here.
                 assert!(!task.contains("Medium"), "{context}");
             }
@@ -1605,13 +1618,73 @@ mod notes_tests {
                 let rows = screen(&mut app_with_locations(view), width, 24);
                 let task = row_with(&rows, "Elm St");
                 let event = row_with(&rows, "Main ho");
-                let shown = width >= GRID_DATE_WIDTH;
-                assert_eq!(task.contains("Sun Oct 11  due in 3d"), shown, "{task}");
-                assert_eq!(event.contains("Wed Oct 28  20 days"), shown, "{event}");
+                let shown = width >= 140;
+                // The date column is one wider than these dates, hence the extra blank.
+                let gap = gap_at(width);
+                let (due, days) = (
+                    format!("Sun Oct 11 {gap}due in 3d"),
+                    format!("Wed Oct 28 {gap}20 days"),
+                );
+                assert_eq!(task.contains(&due), shown, "{task}");
+                assert_eq!(event.contains(&days), shown, "{event}");
                 if shown {
                     assert_eq!(column(task, "Sun Oct"), column(event, "Wed Oct"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_gaps_before_location_time_and_notes_follow_the_terminal_width() {
+        for view in GRID_VIEWS {
+            // At 99 columns there is no grid: the location is still right behind the title.
+            let rows = screen(&mut app_with_locations(view), 99, 24);
+            row_with(&rows, "Doctor appointment · Elm St office");
+
+            for width in GRID_WIDTHS {
+                let gap = gap_at(width);
+                let mut app = app_with_locations(view);
+                // The first task has the longest title, location and time, so each of its
+                // columns is full and only the gap is left between the texts.
+                app.tasks[1].location = None;
+                app.tasks[0].location = Some("Elm St office, 2nd floor".into());
+                app.tasks[0].date = Some(today());
+                app.tasks[0].due_time = chrono::NaiveTime::from_hms_opt(23, 0, 0);
+                let rows = screen(&mut app, width, 24);
+                let row = row_with(&rows, "Elm St");
+                // From 140 columns the date is between the location and the time.
+                let time = if width < 140 {
+                    "today 11:00 PM · in 14h".to_string()
+                } else {
+                    format!("Thu Oct 08 {gap}today 11:00 PM · in 14h")
+                };
+                let expected = format!("2nd floor{gap}{time}{gap}Ask for");
+                assert!(row.contains(&expected), "{expected:?} at {width}: {row}");
+                let expected = format!("Doctor appointment{gap}Elm St");
+                assert!(row.contains(&expected), "{expected:?} at {width}: {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_title_takes_the_wide_gap_before_it_is_cut() {
+        for view in GRID_VIEWS {
+            // Which gap is used at 200 columns for a title of this length, and is it whole?
+            let row = |length: usize| {
+                let mut app = app_with_locations(view);
+                app.tasks[0].title = "t".repeat(length);
+                row_with(&screen(&mut app, 200, 24), "ttt").to_string()
+            };
+            // Of the row's 194 columns, 28 go to the icons, date and time and 30 each to the
+            // location and the notes. That leaves 106 for the title and four gaps:
+            // 90 with gaps of 4, 94 with 3 and 98 with 2.
+            for (length, blanks) in [(90, 4), (91, 3), (94, 3), (95, 2), (98, 2)] {
+                let expected = format!("{}{}Elm St", "t".repeat(length), " ".repeat(blanks));
+                assert!(row(length).contains(&expected), "{length}: {}", row(length));
+            }
+            // One more, and the title is cut, with the gap at its minimum.
+            let expected = format!("{}…  Elm St", "t".repeat(97));
+            assert!(row(99).contains(&expected), "{}", row(99));
         }
     }
 }
