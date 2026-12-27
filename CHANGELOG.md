@@ -6,6 +6,13 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **Notes views**: `N` cycles how the main screen shows notes, saved as `notes_view` (`off` by
+  default, which looks exactly as before). *Inline* previews each task's note in its row, between the
+  title and the date: the first line only, muted, starting in one fixed column, and left out when the
+  longest title leaves under 15 columns, so a title is never cut to make room. *Detail* adds a
+  seven-row panel above the key hints with the selected task's or event's note, full date and repeat;
+  on terminals under 20 rows the one-line note shows instead. More demo items have notes. No database
+  or sync change.
 - **Undo for Done and delete**: after completing a task or deleting an item, the status line ends in
   "· u undo", and `u` takes it back: "Reopened" or "Restored". Undoing a Done also removes the
   completion from the stats and the next instance a repeating task got. The offer lasts until the next

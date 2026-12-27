@@ -903,3 +903,43 @@ app gets the same rules.
 - **Title:** Run only the undo tests
   **Command:** `cargo test -p zerohour-core undo` and `cargo test -p zerohour u_`
   **When:** after changing completion, delete or undo.
+
+## Notes views: off, inline, detail (done 2026-12-27)
+
+### What changed, in plain words
+
+`N` cycles between three ways of showing notes on the main screen, to compare them in daily use. The
+choice is saved in this database as `notes_view`.
+
+- **Off** (default): as before, one line above the key hints with the selected item's note.
+- **Inline**: a muted, one-line preview in each task's row, between the title and the date. The line
+  above the key hints is gone. Events have no preview.
+- **Detail**: a panel above the key hints with the selected task's or event's whole note, its full date
+  (with the year), due time and repeat.
+
+| File | What it does |
+|---|---|
+| `core/src/view.rs` | `note_preview` (the first line of a note) and `when_text` (date, time and repeat in full), for both apps. |
+| `core/src/demo.rs` | More sample notes: short, long, and items without one. |
+| `tui/src/app.rs` | `NotesView` and the saved setting. |
+| `tui/src/ui/list.rs` | The inline column, and where the panel goes. |
+| `tui/src/ui/notes.rs` | New: the detail panel. |
+
+### Rules worth knowing
+
+- **Inline never cuts a title.** The title column is as wide as the longest title and the preview gets
+  the rest, if that's at least 15 columns. So one very long title hides the preview for every task.
+- **The panel is always 7 rows** (4 of them for the note), so the lists don't jump while you move. A
+  longer note ends in "…"; `e` opens it. Long web addresses continue on the next line.
+- **Short terminals:** the boxes always keep 5 rows each. Under 20 rows the panel is left out and the
+  one-line note is back.
+
+### Save to your personal notes
+
+- **Title:** Show zerohour notes in the list or in a panel
+  **Command:** `N` (off → inline → detail)
+  **When:** you want to read notes without opening each item.
+
+- **Title:** Run only the notes view tests
+  **Command:** `cargo test -p zerohour note` and `cargo test -p zerohour-core when_text`
+  **When:** after changing the main screen's layout or the notes views.
