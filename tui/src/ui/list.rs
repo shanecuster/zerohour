@@ -22,6 +22,10 @@
 //! **Layout** (`v` toggles, saved in settings): *split* gives Tasks and Events equal halves of
 //! the height (the default); *fit* sizes the Events box to its rows and gives Tasks the rest.
 //!
+//! **Notes** (`N` cycles, saved in settings): *off* shows the selected item's note on one line
+//! above the key hints; *inline* shows a preview in each task row instead, between the title
+//! and the date, when there's room beside the titles.
+//!
 //! **Narrow mode** (under [`NARROW_WIDTH`] columns): the priority text, repeat label and date
 //! columns are dropped, countdowns get shorter ("3d"), and long titles end in `…`.
 
@@ -37,7 +41,7 @@ use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
 
 use super::{NARROW_WIDTH, banner, color, screen_block, truncate, width_u16};
-use crate::app::{App, LayoutMode};
+use crate::app::{App, LayoutMode, NotesView};
 
 /// From this width up, an extra column shows the actual date ("Fri Dec 25").
 const DATE_COLUMN_WIDTH: u16 = 90;
@@ -45,6 +49,9 @@ const DATE_COLUMN_WIDTH: u16 = 90;
 const DATE_WIDTH: u16 = 11;
 /// Ratatui's default gap between table columns.
 const COLUMN_SPACING: u16 = 1;
+/// The narrowest useful note preview. With less room than this the column is left out: a few
+/// letters and a "…" would only be clutter.
+const MIN_PREVIEW_WIDTH: usize = 15;
 
 /// Draws the main screen into `area`.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -61,7 +68,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let notes = app
         .selected_item()
         .and_then(|item| item.notes.clone())
-        .filter(|n| !n.is_empty());
+        .filter(|n| !n.is_empty())
+        // The inline view shows notes in the rows, so this line would only repeat them.
+        .filter(|_| app.notes_view != NotesView::Inline);
     let notes_height = u16::from(notes.is_some());
     // The banner takes its rows first, when it's switched on and the screen has room.
     let banner_height = if app.show_banner && banner::fits(area.width, area.height, app.icon_mode) {
@@ -206,15 +215,41 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
     if !narrow {
         fixed.push(6); // "Medium"
     }
-    let title_w = title_width(area, &fixed);
+    let mut title_w = title_width(area, &fixed);
+    // Where the flexible column (it takes the leftover space) goes: the title, after the
+    // marker and the priority icon.
+    let mut flexible_index = 2;
+
+    // Inline notes: split the title's space into a title column just wide enough for the
+    // longest title (so no title is ever cut to make room) and a preview column with the rest.
+    // Every row uses the same split, so the previews start in one fixed column.
+    let previews: Vec<Option<String>> = app.tasks.iter().map(view::note_preview).collect();
+    let mut preview_w = None;
+    if app.notes_view == NotesView::Inline && previews.iter().any(Option::is_some) {
+        let longest_title = app
+            .tasks
+            .iter()
+            .map(|task| width_u16(&view::task_title(task, mode)))
+            .max()
+            .unwrap_or(0);
+        preview_w = preview_width(title_w, usize::from(longest_title));
+        if preview_w.is_some() {
+            // The title becomes a fixed column, and the preview after it the flexible one.
+            title_w = usize::from(longest_title);
+            fixed.insert(2, longest_title);
+            flexible_index = 3;
+        }
+    }
 
     // Build one table row per task. `.iter().map(...).collect()` turns tasks into rows.
     let rows: Vec<Row> = app
         .tasks
         .iter()
-        // `.zip` walks two lists side by side, pairing each task with its due label.
+        // `.zip` walks two lists side by side, pairing each task with its due label, and
+        // then each of those pairs with its note preview.
         .zip(due_labels)
-        .map(|(task, due)| {
+        .zip(previews)
+        .map(|((task, due), preview)| {
             let title = view::task_title(task, mode);
             // Overdue titles turn red (core decides: `Danger`, else normal text).
             let title_style = Style::new().fg(color(theme.slot(view::task_title_slot(task, now))));
@@ -231,6 +266,15 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
                 )),
                 Cell::from(Span::styled(truncate(&title, title_w), title_style)),
             ];
+            if let Some(width) = preview_w {
+                // A task without a note gets an empty cell, which keeps the columns lined up.
+                // The leading space sets the preview apart from the longest title.
+                let text = preview.map(|p| format!(" {}", truncate(&p, width)));
+                cells.push(Cell::from(Span::styled(
+                    text.unwrap_or_default(),
+                    Style::new().fg(color(theme.muted)),
+                )));
+            }
             if show_dates {
                 cells.push(date_cell(task.date, today, theme));
             }
@@ -246,7 +290,7 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
     // Select a row in this table only if the selection is inside the Tasks section.
     let selected = (app.selected < app.tasks.len()).then_some(app.selected);
     app.task_table.select(selected);
-    let table = Table::new(rows, constraints(&fixed, 2))
+    let table = Table::new(rows, constraints(&fixed, flexible_index))
         .block(block)
         .column_spacing(COLUMN_SPACING)
         .row_highlight_style(selection_style(theme));
@@ -354,11 +398,22 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
     frame.render_stateful_widget(table, area, &mut app.event_table);
 }
 
-/// Column constraints: the fixed widths, with a flexible title column inserted at
-/// `title_index` that takes the remaining space.
-fn constraints(fixed: &[u16], title_index: usize) -> Vec<Constraint> {
+/// How wide the inline note preview's text can be, or `None` if there's too little room.
+///
+/// `available` is the title column's full width and `longest_title` what the titles need of
+/// it. Between the two texts are the table's column gap and one extra blank.
+fn preview_width(available: usize, longest_title: usize) -> Option<usize> {
+    // `checked_sub` gives `None` instead of a negative number (which `usize` can't hold), and
+    // `?` then returns that `None`: the titles alone already fill the column.
+    let room = available.checked_sub(longest_title + usize::from(COLUMN_SPACING) + 1)?;
+    (room >= MIN_PREVIEW_WIDTH).then_some(room)
+}
+
+/// Column constraints: the fixed widths, with one flexible column (the title, or the inline
+/// note preview) inserted at `flexible_index` that takes the remaining space.
+fn constraints(fixed: &[u16], flexible_index: usize) -> Vec<Constraint> {
     let mut out: Vec<Constraint> = fixed.iter().map(|&w| Constraint::Length(w)).collect();
-    out.insert(title_index, Constraint::Fill(1));
+    out.insert(flexible_index, Constraint::Fill(1));
     out
 }
 
@@ -804,5 +859,171 @@ mod column_tests {
             })
             .collect();
         assert!(starts.windows(2).all(|w| w[0] == w[1]), "{starts:?}");
+    }
+}
+
+/// Tests for the notes views (`N`): what each one draws, and when it gives way.
+#[cfg(test)]
+mod notes_tests {
+    use super::*;
+    use chrono::TimeDelta;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use zerohour_core::db::{Db, settings_keys};
+    use zerohour_core::model::{Item, Kind};
+
+    /// The first task's note, long enough to be cut at every width tested.
+    const LONG_NOTE: &str = "Ask for the quiet room at the back, bring the signed form and \
+                             two copies of the plan, and check whether the small projector is \
+                             free that morning or has to be booked separately at the desk";
+
+    /// Thu Oct 8 2026, so dates and countdowns are predictable.
+    fn today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 10, 8).unwrap()
+    }
+
+    /// An app showing notes the given way, with three tasks (a long note, no note, a short
+    /// note) and one event with a note. The first task is selected and the banner is off.
+    fn app_with_notes(notes_view: NotesView) -> App {
+        let db = Db::open_in_memory().unwrap();
+        db.set_setting(settings_keys::ICON_MODE, "unicode").unwrap();
+        let items = [
+            (Kind::Task, "Plan the meeting", 3, Some(LONG_NOTE)),
+            (Kind::Task, "Water the plants", 4, None),
+            (Kind::Task, "Pick up the parcel", 5, Some("Locker 12")),
+            (Kind::Event, "Lake trip", 20, Some("Pack the boots")),
+        ];
+        for (kind, title, days, notes) in items {
+            let mut item = Item::new(kind, title, chrono::Utc::now());
+            item.date = Some(today() + TimeDelta::days(days));
+            item.notes = notes.map(str::to_string);
+            db.insert_item(&item).unwrap();
+        }
+        let mut app = App::new(db, false, None).unwrap();
+        app.show_banner = false;
+        app.notes_view = notes_view;
+        app.today = today();
+        app.now = today().and_hms_opt(9, 0, 0).unwrap();
+        app.refresh().unwrap();
+        app
+    }
+
+    /// Draws the main screen and returns its rows as text.
+    fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw(frame, area, app);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    /// The first row containing `text`; fails the test if there is none.
+    fn row_with<'a>(rows: &'a [String], text: &str) -> &'a str {
+        rows.iter()
+            .find(|row| row.contains(text))
+            .unwrap_or_else(|| panic!("{text:?} not in:\n{}", rows.join("\n")))
+    }
+
+    /// The screen column where `text` starts in `row`.
+    fn column(row: &str, text: &str) -> usize {
+        // Every character in these rows is one column wide, so counting them is enough.
+        row[..row.find(text).unwrap()].chars().count()
+    }
+
+    #[test]
+    fn preview_needs_room_beside_the_longest_title() {
+        // 20 for the title, 2 blanks, and exactly the minimum left.
+        assert_eq!(
+            preview_width(22 + MIN_PREVIEW_WIDTH, 20),
+            Some(MIN_PREVIEW_WIDTH)
+        );
+        assert_eq!(preview_width(21 + MIN_PREVIEW_WIDTH, 20), None);
+        // Titles that fill or overflow the column leave nothing.
+        assert_eq!(preview_width(20, 20), None);
+        assert_eq!(preview_width(10, 20), None);
+    }
+
+    #[test]
+    fn off_shows_the_selected_note_on_one_line_above_the_keys() {
+        for width in [50, 80, 120, 200] {
+            let rows = screen(&mut app_with_notes(NotesView::Off), width, 24);
+            assert!(
+                rows[21].contains(" notes: Ask for the quiet room"),
+                "{width}"
+            );
+            assert!(rows[22].contains("a add"), "{width}");
+            // Only there: the rows and the rest of the screen have no notes.
+            let mentions = rows.iter().filter(|r| r.contains("Ask for")).count();
+            assert_eq!(mentions, 1, "at {width}");
+            assert!(!rows.iter().any(|r| r.contains("Locker 12")), "{width}");
+        }
+    }
+
+    #[test]
+    fn inline_previews_start_in_one_column_between_title_and_date() {
+        for width in [80, 120, 200] {
+            let rows = screen(&mut app_with_notes(NotesView::Inline), width, 24);
+            let long = row_with(&rows, "Plan the meeting");
+            let short = row_with(&rows, "Pick up the parcel");
+            assert_eq!(column(long, "Ask for"), column(short, "Locker 12"));
+            // The long note is cut with "…", before the due text.
+            assert!(column(long, "…") < column(long, "due in 3d"), "{long}");
+            // The bottom line is gone, so the selected note appears only once.
+            assert!(!rows.iter().any(|r| r.contains("notes:")), "at {width}");
+        }
+    }
+
+    #[test]
+    fn inline_leaves_tasks_without_a_note_and_every_other_column_alone() {
+        for width in [80, 120, 200] {
+            let off = screen(&mut app_with_notes(NotesView::Off), width, 24);
+            let inline = screen(&mut app_with_notes(NotesView::Inline), width, 24);
+            // The row without a note is the same in both, character for character.
+            assert_eq!(
+                row_with(&off, "Water the plants"),
+                row_with(&inline, "Water the plants")
+            );
+            // In the other rows, the due column hasn't moved.
+            assert_eq!(
+                column(row_with(&off, "Plan the"), "due in 3d"),
+                column(row_with(&inline, "Plan the"), "due in 3d")
+            );
+        }
+    }
+
+    #[test]
+    fn inline_hides_the_preview_rather_than_cut_a_title() {
+        // Too narrow: full titles, no preview, and still no bottom line.
+        let rows = screen(&mut app_with_notes(NotesView::Inline), 48, 24);
+        row_with(&rows, "Pick up the parcel");
+        assert!(!rows.iter().any(|r| r.contains("Ask for")));
+        assert!(!rows.iter().any(|r| r.contains("notes:")));
+
+        // Wide, but one title needs the space: shown in full, and the preview gives way.
+        let mut app = app_with_notes(NotesView::Inline);
+        let title = "A long title that needs nearly all of the row";
+        app.tasks[1].title = title.to_string();
+        let rows = screen(&mut app, 100, 24);
+        row_with(&rows, title);
+        assert!(!rows.iter().any(|r| r.contains("Locker 12")));
+    }
+
+    #[test]
+    fn inline_without_any_notes_looks_like_off() {
+        let mut views = [NotesView::Off, NotesView::Inline].map(|view| {
+            let mut app = app_with_notes(view);
+            for task in &mut app.tasks {
+                task.notes = None;
+            }
+            app
+        });
+        let [off, inline] = views.each_mut().map(|app| screen(app, 120, 24));
+        assert_eq!(off, inline);
     }
 }
