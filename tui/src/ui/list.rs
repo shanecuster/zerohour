@@ -42,7 +42,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell, Padding, Paragraph, Row, Table};
 use unicode_width::UnicodeWidthStr;
-use zerohour_core::icons::{Icon, priority_icon};
+use zerohour_core::icons::{Icon, IconMode, priority_icon};
 use zerohour_core::model::{Item, Priority};
 use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
@@ -339,35 +339,28 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
             let title = view::task_title(task, mode);
             // Overdue titles turn red (core decides: `Danger`, else normal text).
             let title_style = Style::new().fg(color(theme.slot(view::task_title_slot(task, now))));
-            let prio_style = Style::new().fg(priority_color(task.priority, theme));
+            let prio_color = priority_color(task.priority, theme);
 
             let mut cells = vec![
-                Cell::from(Span::styled(
-                    Icon::Task.get(mode),
-                    Style::new().fg(color(theme.task)),
-                )),
-                Cell::from(Span::styled(
-                    priority_icon(task.priority).get(mode),
-                    prio_style,
-                )),
+                Cell::from(icon_span(Icon::Task, mode, color(theme.task))),
+                Cell::from(icon_span(priority_icon(task.priority), mode, prio_color)),
                 title_cell(&title, title_style, task, title_w, theme),
             ];
             if let Some(width) = preview_w {
                 // A task without a note gets an empty cell, which keeps the columns lined up.
                 // The leading space sets the preview apart from the longest title.
                 let text = preview.map(|p| format!(" {}", truncate(&p, width)));
-                cells.push(Cell::from(Span::styled(
-                    text.unwrap_or_default(),
-                    Style::new().fg(color(theme.muted)),
-                )));
+                cells.push(Cell::from(muted_span(text.unwrap_or_default(), theme)));
             }
             if show_dates {
                 cells.push(date_cell(task.date, today, theme));
             }
-            let due_style = label_style(&due, theme);
-            cells.push(Cell::from(Span::styled(due.text, due_style)));
+            cells.push(Cell::from(label_span(due, theme)));
             if !narrow {
-                cells.push(Cell::from(Span::styled(task.priority.label(), prio_style)));
+                cells.push(Cell::from(Span::styled(
+                    task.priority.label(),
+                    Style::new().fg(prio_color),
+                )));
             }
             Row::new(cells)
         })
@@ -376,10 +369,7 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
     // Select a row in this table only if the selection is inside the Tasks section.
     let selected = (app.selected < app.tasks.len()).then_some(app.selected);
     app.task_table.select(selected);
-    let table = Table::new(rows, constraints(&fixed, flexible_index))
-        .block(block)
-        .column_spacing(COLUMN_SPACING)
-        .row_highlight_style(selection_style(theme));
+    let table = section_table(rows, constraints(&fixed, flexible_index), block, theme);
     frame.render_stateful_widget(table, area, &mut app.task_table);
 }
 
@@ -441,18 +431,13 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
         .map(|(row, mark): (&EventRow, &Option<(Icon, Slot)>)| {
             // "20 days", or "19 days left" / "last day!" while the event's range runs.
             let countdown = view::event_label(row, narrow);
-            let count_style = label_style(&countdown, theme);
-            let mut cells = vec![Cell::from(Span::styled(
-                Icon::Event.get(mode),
-                Style::new().fg(color(theme.event)),
-            ))];
+            let mut cells = vec![Cell::from(icon_span(Icon::Event, mode, color(theme.event)))];
             if show_marks {
                 // An empty cell for events without daily reminders keeps the columns aligned.
                 cells.push(match mark {
-                    Some((icon, slot)) => Cell::from(Span::styled(
-                        icon.get(mode),
-                        Style::new().fg(color(theme.slot(*slot))),
-                    )),
+                    Some((icon, slot)) => {
+                        Cell::from(icon_span(*icon, mode, color(theme.slot(*slot))))
+                    }
                     None => Cell::from(""),
                 });
             }
@@ -466,13 +451,10 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
             if show_dates {
                 cells.push(date_cell(row.target, app.today, theme));
             }
-            cells.push(Cell::from(Span::styled(countdown.text, count_style)));
+            cells.push(Cell::from(label_span(countdown, theme)));
             if !narrow {
                 let repeat = view::repeat_text(&row.item, mode);
-                cells.push(Cell::from(Span::styled(
-                    repeat,
-                    Style::new().fg(color(theme.muted)),
-                )));
+                cells.push(Cell::from(muted_span(repeat, theme)));
             }
             Row::new(cells)
         })
@@ -480,10 +462,7 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
 
     let selected = app.selected.checked_sub(app.tasks.len());
     app.event_table.select(selected);
-    let table = Table::new(rows, constraints(&fixed, title_index))
-        .block(block)
-        .column_spacing(COLUMN_SPACING)
-        .row_highlight_style(selection_style(theme));
+    let table = section_table(rows, constraints(&fixed, title_index), block, theme);
     frame.render_stateful_widget(table, area, &mut app.event_table);
 }
 
@@ -496,6 +475,38 @@ fn preview_width(available: usize, longest_title: usize) -> Option<usize> {
     // `?` then returns that `None`: the titles alone already fill the column.
     let room = available.checked_sub(longest_title + usize::from(COLUMN_SPACING) + 1)?;
     (room >= MIN_PREVIEW_WIDTH).then_some(room)
+}
+
+/// The table both sections are drawn with, so their spacing and selection look the same.
+///
+/// `'a` is a lifetime: the table holds the block, which borrows its title, so the table can't
+/// outlive that text.
+fn section_table<'a>(
+    rows: Vec<Row<'a>>,
+    constraints: Vec<Constraint>,
+    block: Block<'a>,
+    theme: &Theme,
+) -> Table<'a> {
+    Table::new(rows, constraints)
+        .block(block)
+        .column_spacing(COLUMN_SPACING)
+        .row_highlight_style(selection_style(theme))
+}
+
+/// An icon from the icon table, in the given color.
+fn icon_span(icon: Icon, mode: IconMode, color: Color) -> Span<'static> {
+    Span::styled(icon.get(mode), Style::new().fg(color))
+}
+
+/// Secondary text (a date, a repeat label, a note preview) in the theme's muted color.
+fn muted_span(text: String, theme: &Theme) -> Span<'static> {
+    Span::styled(text, Style::new().fg(color(theme.muted)))
+}
+
+/// A core [`Label`] (the due text or the countdown) in its color and weight.
+fn label_span(label: Label, theme: &Theme) -> Span<'static> {
+    let style = label_style(&label, theme);
+    Span::styled(label.text, style)
 }
 
 /// Column constraints: the fixed widths, with one flexible column (the title, or the inline
@@ -545,10 +556,7 @@ fn priority_color(priority: Priority, theme: &Theme) -> Color {
 /// A muted date cell (empty if no date). The text comes from core's [`view::date_text`]:
 /// the weekday for dates this year, the year instead for other years.
 fn date_cell<'a>(date: Option<NaiveDate>, today: NaiveDate, theme: &Theme) -> Cell<'a> {
-    Cell::from(Span::styled(
-        view::date_text(date, today),
-        Style::new().fg(color(theme.muted)),
-    ))
+    Cell::from(muted_span(view::date_text(date, today), theme))
 }
 
 /// Turns a core [`Label`]'s slot and weight into a ratatui style in the current theme.
@@ -643,7 +651,6 @@ mod column_tests {
     use ratatui::backend::TestBackend;
     use zerohour_core::clock::TimeFormat;
     use zerohour_core::db::{Db, settings_keys};
-    use zerohour_core::icons::IconMode;
     use zerohour_core::model::Kind;
 
     /// "Now" for these tests: Fri Oct 9 2026, 00:30 local, so the labels are predictable.
