@@ -127,7 +127,7 @@ pub fn run_once(
             continue;
         }
         // `match` on the `Result`: record only what was really shown.
-        match notifier.send(&reminder.title, &reminder.body) {
+        match notifier.send(&reminder.title, &reminder.full_body()) {
             Ok(()) => {
                 db.record_reminder_sent(&key, reminder.fire_at, sent_at)?;
                 outcome.sent.push(reminder);
@@ -219,7 +219,7 @@ impl Preview {
                 "  {}  {}: {}  [{state}]",
                 when(reminder.fire_at),
                 reminder.title,
-                reminder.body
+                reminder.full_body()
             ));
         }
         lines.push(format!("Next {PREVIEW_HOURS} hours:"));
@@ -231,7 +231,7 @@ impl Preview {
                 "  {}  {}: {}",
                 when(reminder.fire_at),
                 reminder.title,
-                reminder.body
+                reminder.full_body()
             ));
         }
         lines.join("\n")
@@ -333,6 +333,21 @@ mod tests {
             assert_eq!(again.already_sent, 1);
         }
         assert_eq!(fake.shown.len(), 1);
+    }
+
+    #[test]
+    fn the_notification_and_the_dry_run_name_the_location() {
+        let mut item = timesheet();
+        // Characters that mean something in markup are passed on exactly as typed.
+        item.location = Some("Smith & Jones <2nd floor>".into());
+        let db = db_with(&[item]);
+        let text = "Due 2:00 PM · Smith & Jones <2nd floor>";
+        let now = at(2026, 10, 26, 14, 0);
+        let shown = preview(&db, now, now - TimeDelta::minutes(GRACE_MINUTES)).unwrap();
+        assert!(shown.text().contains(text), "{}", shown.text());
+        let mut fake = FakeNotifier::default();
+        run_at(&db, &mut fake, now);
+        assert_eq!(fake.shown[0].1, text);
     }
 
     #[test]
