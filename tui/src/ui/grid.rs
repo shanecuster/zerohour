@@ -11,6 +11,8 @@
 //! and [`Grid::row`] draws an item with them. Because both boxes use the same `Grid`, a column
 //! starts at the same place in each: event times line up under task times.
 //!
+//! From [`GRID_DATE_WIDTH`] columns there's also a date column, between the location and the time.
+//!
 //! All items are measured, not just the rows on screen, so nothing moves while you scroll.
 //!
 //! **When there isn't room for everything** (see [`share`]): the notes always keep a useful
@@ -23,11 +25,17 @@ use ratatui::widgets::{Cell, Row};
 use unicode_width::UnicodeWidthStr;
 use zerohour_core::theme::Theme;
 
+use super::list::DATE_WIDTH;
 use super::{color, truncate};
 
 /// From this terminal width up the lists can use the grid. Below it, they keep the row layout
 /// with the location behind the title.
 pub const GRID_WIDTH: u16 = 100;
+
+/// From this terminal width up the grid also shows each item's date ("Fri Dec 25"). At this
+/// width it fits even beside a full title, location and time column, with the notes still over
+/// their minimum.
+pub const GRID_DATE_WIDTH: u16 = 140;
 
 /// The widest the location column gets; a longer location ends in "…".
 const MAX_LOCATION: usize = 30;
@@ -62,6 +70,8 @@ pub struct GridItem {
     pub repeat: String,
     /// The location, or an empty text.
     pub location: String,
+    /// The due date or the event's date, drawn only when the grid has a date column.
+    pub date: String,
     /// The due text or the countdown.
     pub time: Span<'static>,
     /// The note's preview, if the item has a note.
@@ -90,6 +100,8 @@ pub struct Grid {
     title: usize,
     /// The location; 0 when no item has one, and then the column is left out.
     location: usize,
+    /// The date; 0 on terminals too narrow for that column.
+    date: usize,
     /// The due text or countdown.
     time: usize,
     /// The notes: everything that's left, up to the edge of the box.
@@ -97,8 +109,9 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// Picks the column widths for rows of `width` columns, from the items of both lists.
-    pub fn new(width: usize, tasks: &[GridItem], events: &[GridItem]) -> Grid {
+    /// Picks the column widths for rows of `width` columns, from the items of both lists, with
+    /// or without a date column.
+    pub fn new(width: usize, show_dates: bool, tasks: &[GridItem], events: &[GridItem]) -> Grid {
         // A closure that gives the largest value of some measurement over all items. `fn(..)`
         // is the type of a plain function, so the measurement can be passed in like a value.
         let widest = |measure: fn(&GridItem) -> usize| {
@@ -113,11 +126,19 @@ impl Grid {
         let longest_location = widest(|item| item.location.width());
         let has_notes = widest(|item| usize::from(item.note.is_some())) > 0;
 
+        // The date column has a fixed width, and one blank after it like in the other layout.
+        let date = if show_dates {
+            usize::from(DATE_WIDTH)
+        } else {
+            0
+        };
+        let date_and_blank = if show_dates { date + 1 } else { 0 };
+
         // What the title, location and notes can divide: the row without the other columns,
         // the single blanks after the two icons, and the gaps after the title and the time
         // (and after the location, if that column is there).
         let gaps = 2 + 2 * GAP + if longest_location > 0 { GAP } else { 0 };
-        let space = width.saturating_sub(marker + mark + time + gaps);
+        let space = width.saturating_sub(marker + mark + date_and_blank + time + gaps);
         let (title, location, notes) = share(
             space,
             widest(GridItem::title_width),
@@ -129,6 +150,7 @@ impl Grid {
             mark,
             title,
             location,
+            date,
             time,
             notes,
         }
@@ -148,6 +170,9 @@ impl Grid {
         ];
         if self.location > 0 {
             out.push(length(self.location + GAP - 1));
+        }
+        if self.date > 0 {
+            out.push(length(self.date));
         }
         out.push(length(self.time + GAP - 1));
         // The notes take whatever is left.
@@ -181,6 +206,9 @@ impl Grid {
         if self.location > 0 {
             let location = truncate(&item.location, self.location);
             cells.push(Cell::from(Span::styled(location, muted)));
+        }
+        if self.date > 0 {
+            cells.push(Cell::from(Span::styled(item.date, muted)));
         }
         cells.push(Cell::from(item.time));
         // An item without a note gets an empty cell.
@@ -282,5 +310,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_date_fits_from_its_minimum_width_even_with_everything_full() {
+        // The worst case: 3-cell ASCII icons, a title and location over their limits, and the
+        // longest due text.
+        let item = GridItem {
+            marker: Span::raw("[ ]"),
+            mark: Span::raw("^"),
+            title: Span::raw("t".repeat(90)),
+            repeat: String::new(),
+            location: "l".repeat(200),
+            date: "Oct 07 2027".into(),
+            time: Span::raw("today 12:00 PM · in 11h"),
+            note: Some("n".repeat(200)),
+        };
+        // Two borders and the row's own borders and padding take 6 columns.
+        let grid = Grid::new(usize::from(GRID_DATE_WIDTH) - 6, true, &[item], &[]);
+        assert_eq!((grid.title, grid.location), (TITLE_CAP, MAX_LOCATION));
+        assert_eq!((grid.date, grid.time), (11, 23));
+        assert!(grid.notes >= MIN_NOTES, "{grid:?}");
     }
 }

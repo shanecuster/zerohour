@@ -34,7 +34,7 @@
 //!
 //! **Grid**: in the inline and detail views on terminals of [`GRID_WIDTH`]+ columns, both boxes
 //! share one set of columns instead (title, location, time, notes; see `grid.rs`), and events
-//! show their notes too. The priority is then only the icon, and an event's repeat label
+//! show their notes too. The date column is there from [`GRID_DATE_WIDTH`] columns. The priority is then only the icon, and an event's repeat label
 //! follows its title.
 //!
 //! **Narrow mode** (under [`NARROW_WIDTH`] columns): the priority text, repeat label and date
@@ -52,14 +52,15 @@ use zerohour_core::model::{Item, Priority};
 use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
 
-use super::grid::{GRID_WIDTH, Grid, GridItem};
+use super::grid::{GRID_DATE_WIDTH, GRID_WIDTH, Grid, GridItem};
 use super::{NARROW_WIDTH, banner, color, notes, screen_block, truncate, width_u16};
 use crate::app::{App, LayoutMode, NotesView};
 
-/// From this width up, an extra column shows the actual date ("Fri Dec 25").
+/// From this width up, an extra column shows the actual date ("Fri Dec 25"). The grid has
+/// its own, higher limit: [`GRID_DATE_WIDTH`].
 const DATE_COLUMN_WIDTH: u16 = 90;
 /// Width of the date column: "Thu Oct 08" (this year) or "Oct 07 2027" (other years).
-const DATE_WIDTH: u16 = 11;
+pub(super) const DATE_WIDTH: u16 = 11;
 /// Ratatui's default gap between table columns.
 const COLUMN_SPACING: u16 = 1;
 /// The narrowest useful note preview. With less room than this the column is left out: a few
@@ -151,7 +152,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     // so switching between those two moves no column. `unzip` splits the pair into two
     // `Option`s: both `Some` with the grid, both `None` without it.
     let use_grid = app.notes_view != NotesView::Off && area.width >= GRID_WIDTH;
-    let (task_grid, event_grid) = use_grid.then(|| grid_rows(app, inner.width)).unzip();
+    let grid_dates = area.width >= GRID_DATE_WIDTH;
+    let (task_grid, event_grid) = use_grid
+        .then(|| grid_rows(app, inner.width, grid_dates))
+        .unzip();
     draw_tasks(frame, tasks_area, app, narrow, show_dates, task_grid);
     draw_events(frame, events_area, app, narrow, show_dates, event_grid);
     if show_panel {
@@ -264,12 +268,12 @@ struct GridRows {
     constraints: Vec<Constraint>,
 }
 
-/// Lays out both lists in one grid, for section boxes `box_width` columns wide. Returns the
-/// tasks' rows and the events' rows.
-fn grid_rows(app: &App, box_width: u16) -> (GridRows, GridRows) {
+/// Lays out both lists in one grid, for section boxes `box_width` columns wide, with or without
+/// a date column. Returns the tasks' rows and the events' rows.
+fn grid_rows(app: &App, box_width: u16, show_dates: bool) -> (GridRows, GridRows) {
     let tasks: Vec<GridItem> = app.tasks.iter().map(|t| task_grid_item(t, app)).collect();
     let events: Vec<GridItem> = app.events.iter().map(|e| event_grid_item(e, app)).collect();
-    let grid = Grid::new(row_width(box_width), &tasks, &events);
+    let grid = Grid::new(row_width(box_width), show_dates, &tasks, &events);
     // `into_iter` hands over the items themselves, so `row` can move their texts into cells.
     let lay_out = |items: Vec<GridItem>| GridRows {
         rows: items
@@ -294,6 +298,7 @@ fn task_grid_item(task: &Item, app: &App) -> GridItem {
         title: Span::styled(view::task_title(task, mode), Style::new().fg(title_color)),
         repeat: String::new(),
         location: view::location_text(task).unwrap_or_default(),
+        date: view::date_text(task.date, app.today),
         time: label_span(due, theme),
         note: view::note_preview(task),
     }
@@ -314,6 +319,7 @@ fn event_grid_item(row: &EventRow, app: &App) -> GridItem {
         title: Span::styled(row.item.title.clone(), Style::new().fg(color(theme.fg))),
         repeat: view::repeat_text(&row.item, mode),
         location: view::location_text(&row.item).unwrap_or_default(),
+        date: view::date_text(row.target, app.today),
         time: label_span(view::event_label(row, false), theme),
         note: view::note_preview(&row.item),
     }
@@ -1590,5 +1596,22 @@ mod notes_tests {
         let short = screen(&mut app_with_locations(NotesView::Detail), 120, 19);
         row_with(&short, "Doctor appointment  Elm St office");
         assert!(short[16].contains("notes: Ask for"), "{}", short[16]);
+    }
+
+    #[test]
+    fn the_grid_shows_dates_from_their_minimum_width() {
+        for view in GRID_VIEWS {
+            for width in GRID_WIDTHS {
+                let rows = screen(&mut app_with_locations(view), width, 24);
+                let task = row_with(&rows, "Elm St");
+                let event = row_with(&rows, "Main ho");
+                let shown = width >= GRID_DATE_WIDTH;
+                assert_eq!(task.contains("Sun Oct 11  due in 3d"), shown, "{task}");
+                assert_eq!(event.contains("Wed Oct 28  20 days"), shown, "{event}");
+                if shown {
+                    assert_eq!(column(task, "Sun Oct"), column(event, "Wed Oct"));
+                }
+            }
+        }
     }
 }
