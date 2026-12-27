@@ -32,7 +32,7 @@
 //! notes view: "Doctor appointment · Elm St office". The title gets its space first; the
 //! location gets what's left, and is left out when that's too little to be useful.
 //!
-//! **Grid**: in the inline view on terminals of [`GRID_WIDTH`]+ columns, both boxes
+//! **Grid**: in the inline and detail views on terminals of [`GRID_WIDTH`]+ columns, both boxes
 //! share one set of columns instead (title, location, time, notes; see `grid.rs`), and events
 //! show their notes too. The priority is then only the icon, and an event's repeat label
 //! follows its title.
@@ -147,9 +147,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     if banner_height > 0 {
         banner::draw(frame, banner_area, app);
     }
-    // On a wide terminal the inline view puts both lists in one grid. `unzip` splits the pair
-    // into two `Option`s: both `Some` with the grid, both `None` without it.
-    let use_grid = app.notes_view == NotesView::Inline && area.width >= GRID_WIDTH;
+    // On a wide terminal the inline and detail views put both lists in one grid, notes included,
+    // so switching between those two moves no column. `unzip` splits the pair into two
+    // `Option`s: both `Some` with the grid, both `None` without it.
+    let use_grid = app.notes_view != NotesView::Off && area.width >= GRID_WIDTH;
     let (task_grid, event_grid) = use_grid.then(|| grid_rows(app, inner.width)).unzip();
     draw_tasks(frame, tasks_area, app, narrow, show_dates, task_grid);
     draw_events(frame, events_area, app, narrow, show_dates, event_grid);
@@ -1449,7 +1450,7 @@ mod notes_tests {
     // ---- the shared grid (100+ columns) ----------------------------------------------------
 
     /// The views that use the grid on a wide terminal.
-    const GRID_VIEWS: [NotesView; 1] = [NotesView::Inline];
+    const GRID_VIEWS: [NotesView; 2] = [NotesView::Inline, NotesView::Detail];
 
     /// Terminal widths to check the grid at, including its first one.
     const GRID_WIDTHS: [u16; 5] = [100, 120, 139, 140, 200];
@@ -1571,5 +1572,23 @@ mod notes_tests {
             app.events.clear();
             row_with(&screen(&mut app, 120, 24), "No countdowns yet.");
         }
+    }
+
+    #[test]
+    fn detail_adds_only_the_panel_to_the_inline_grid() {
+        let inline = screen(&mut app_with_locations(NotesView::Inline), 120, 24);
+        let detail = screen(&mut app_with_locations(NotesView::Detail), 120, 24);
+        for text in ["Elm St office", "Pick up the parcel", "Main hospital"] {
+            assert_eq!(row_with(&inline, text), row_with(&detail, text));
+        }
+        // The panel has the whole note of the selected task.
+        assert!(detail[17].contains("Location: Elm St office"));
+        assert!(detail[18].contains("Ask for the quiet room"));
+        assert!(!inline[17].contains("Location:"));
+
+        // Too short for the panel: the one-line note stands in for it, and the grid stays.
+        let short = screen(&mut app_with_locations(NotesView::Detail), 120, 19);
+        row_with(&short, "Doctor appointment  Elm St office");
+        assert!(short[16].contains("notes: Ask for"), "{}", short[16]);
     }
 }
