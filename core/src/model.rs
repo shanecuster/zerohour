@@ -555,6 +555,10 @@ pub struct Item {
     /// matching, so nothing has to clear it on the day of the roll-over (events roll over at
     /// display time; no code runs then).
     pub reminders_stopped_for: Option<NaiveDate>,
+    /// Where it takes place: one line of free text, like an address or an office name, so
+    /// appointments with the same title can be told apart. `None` = no location. It is only
+    /// text the user typed; nothing looks it up on a map.
+    pub location: Option<String>,
 }
 
 impl Item {
@@ -580,6 +584,7 @@ impl Item {
             deleted: false,
             end_date: None,
             reminders_stopped_for: None,
+            location: None,
         }
     }
 

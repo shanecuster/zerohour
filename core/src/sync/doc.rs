@@ -236,6 +236,8 @@ pub fn item_from_doc(doc: &Value) -> Result<Item, DocProblem> {
         // abandoned design) they're ignored: `reminders_stopped_for` meant something else.
         end_date: v5_date(doc, "end_date")?,
         reminders_stopped_for: v5_date(doc, "reminders_stopped_for")?,
+        // Missing in documents without one, which means "no location".
+        location: optional_text(doc, "location")?,
     })
 }
 
