@@ -1006,3 +1006,37 @@ its public lock-screen version (`body` is safe there).
 - **Title:** Run only the location and sync reset tests
   **Command:** `cargo test location` and `cargo test --features sync -p zerohour-core reset`
   **When:** after changing the form, the list or the sync engine.
+
+## Shared columns for tasks and events (done 2026-12-27)
+
+### What changed, in plain words
+
+On terminals of 100+ columns, the inline and detail notes views (`N`) show both lists in the same
+columns: Title, Location, Time, Notes. An event's countdown sits right under the tasks' due texts, and
+events show their notes too. From 140 columns there's a date column between Location and Time. The off
+view, and everything under 100 columns, didn't change.
+
+| File | What it does |
+|---|---|
+| `tui/src/ui/grid.rs` | New: measures all tasks and events, picks one set of column widths, and draws a row with them. `share` has the rules for when space is short. |
+| `tui/src/ui/list.rs` | Turns items into grid rows (`task_grid_item`, `event_grid_item`) and decides when the grid is used. |
+
+### Rules worth knowing
+
+- **Who gives way:** notes keep 15 columns. The location shrinks first (30 down to 8), then the title.
+- **Titles** are shown whole as long as the notes keep 30 columns. Below that they're limited to 40.
+- **The widths come from all items,** also the ones scrolled off, so scrolling moves nothing. Adding or
+  finishing an item can: the time column is as wide as the longest time in either list.
+- **Left out in the grid:** the priority word (the icon shows it) and the events' repeat column (the
+  label follows the title). If no item has a location, that column is gone too.
+- **" …" inside a note preview** means the note has more lines; a "…" at the edge means it was cut.
+
+### Save to your personal notes
+
+- **Title:** Line up zerohour tasks and events in columns
+  **Command:** `N` until the status line says inline or detail, in a window of 100+ columns
+  **When:** you want to scan locations, times and notes of everything at once.
+
+- **Title:** Run only the column grid tests
+  **Command:** `cargo test -p zerohour grid`
+  **When:** after changing `grid.rs` or the main screen's layout.

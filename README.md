@@ -104,7 +104,7 @@ Press `?` inside the app for the full list of keybindings. The basics:
 | `g` / `G` | Jump to top / bottom |
 | `p` | Show or hide passed events |
 | `v` | Layout: split 50/50, or Events fit their content |
-| `N` | Notes: off (one line for the selected item), inline (a preview in each task row, when there's room beside the titles), or detail (a panel with the selected item's note, date and repeat, on terminals 20+ rows tall) |
+| `N` | Notes: off (one line for the selected item), inline (a preview in each task row, when there's room beside the titles), or detail (a panel with the selected item's note, date and repeat, on terminals 20+ rows tall). On terminals 100+ columns wide, inline and detail put both lists in shared columns (see below) |
 | `T` | Times: 12-hour or 24-hour |
 | `b` | Title banner on or off (shows on terminals 30+ rows tall, not in narrow mode) |
 | `Tab` / `s` | Switch to the stats screen |
@@ -130,6 +130,17 @@ In the add/edit dialog:
 In the calendar: arrows or `h` `j` `k` `l` move by day/week, `PgUp` / `PgDn` by month, `t` jumps to today,
 `w` switches the first day of the week (Sunday or Monday), `Enter` picks, `Esc` closes.
 A mouse click on a day picks it, and the scroll wheel changes the month.
+
+### Columns on wide terminals
+
+From 100 columns, the inline and detail notes views (`N`) line up Tasks and Events in the same columns:
+title, location, time, notes. Events show their notes too. From 140 columns there's also a date column.
+
+- Notes run to the edge of the window and keep at least 15 columns. When space is short the location
+  shrinks first, then the title. Titles are only cut (at 40 columns or more, in all but the tightest
+  windows) when the notes would otherwise get under 30.
+- The priority is shown by its icon only, and an event's repeat follows its title ("Christmas ↻ yearly").
+- The off view, and every view under 100 columns, keep the location behind the title.
 
 ### Locations
 

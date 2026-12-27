@@ -4,6 +4,17 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed
+
+- **Shared columns on wide terminals**: from 100 columns, the inline and detail notes views show Tasks
+  and Events in one grid: title, location, time, notes. Event times line up under task times, events
+  show their notes in the list, and notes run to the edge of the window. The time column is as wide as
+  the longest time in either list. Notes keep at least 15 columns: the location shrinks first (to 8),
+  then the title. A title is only limited to 40 columns when the notes would otherwise get under 30.
+  From 140 columns there's a date column. In the grid the priority is only its icon, and an event's
+  repeat label follows its title. The off view, and all views under 100 columns, look as before. No
+  database or sync change.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
