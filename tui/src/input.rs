@@ -39,6 +39,8 @@ pub enum Action {
     TogglePassed,
     /// Switch the main screen between split 50/50 and fit-to-content.
     ToggleLayout,
+    /// Cycle how notes are shown: off -> inline -> detail.
+    CycleNotes,
     /// Switch between 12-hour and 24-hour times.
     ToggleTimeFormat,
     /// Show or hide the big title banner.
@@ -84,6 +86,8 @@ pub fn main_action(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('T') => Action::ToggleTimeFormat,
         KeyCode::Char('b') => Action::ToggleBanner,
         KeyCode::Char('n') => Action::Reminders,
+        // Capital N (Shift+N): the terminal sends it as its own character, like `T` and `G`.
+        KeyCode::Char('N') => Action::CycleNotes,
         KeyCode::Char('?') | KeyCode::F(1) => Action::Help,
         // `#[cfg]` on a match arm: in local-only builds this key simply does nothing, exactly
         // as before sync existed.
@@ -132,6 +136,10 @@ mod tests {
         assert_eq!(
             main_action(press(KeyCode::Char('n'))),
             Some(Action::Reminders)
+        );
+        assert_eq!(
+            main_action(press(KeyCode::Char('N'))),
+            Some(Action::CycleNotes)
         );
     }
 

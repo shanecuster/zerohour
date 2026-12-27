@@ -85,6 +85,47 @@ impl LayoutMode {
     }
 }
 
+/// How the main screen shows items' notes. `N` cycles through the three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotesView {
+    /// One line above the key hints with the selected item's note (the default, and how the
+    /// screen looked before this setting existed).
+    Off,
+    /// A one-line preview in each task's row, between the title and the date.
+    Inline,
+    /// A panel under the lists with the selected item's whole note, date and repeat.
+    Detail,
+}
+
+impl NotesView {
+    /// The text saved in the settings table.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NotesView::Off => "off",
+            NotesView::Inline => "inline",
+            NotesView::Detail => "detail",
+        }
+    }
+
+    /// Reads the saved text; anything unknown (or nothing saved) means the default, `Off`.
+    pub fn parse(s: Option<&str>) -> NotesView {
+        match s {
+            Some("inline") => NotesView::Inline,
+            Some("detail") => NotesView::Detail,
+            _ => NotesView::Off,
+        }
+    }
+
+    /// The next view in the cycle (what `N` switches to): off → inline → detail → off.
+    pub fn next(self) -> NotesView {
+        match self {
+            NotesView::Off => NotesView::Inline,
+            NotesView::Inline => NotesView::Detail,
+            NotesView::Detail => NotesView::Off,
+        }
+    }
+}
+
 /// Which popup (if any) is open on top of the screen. Only one at a time.
 ///
 /// Variants carry the popup's own state, e.g. the theme picker remembers the theme that was
@@ -170,6 +211,8 @@ pub struct App {
     pub show_passed: bool,
     /// Split 50/50 or fit-to-content (toggled with `v`, saved in settings).
     pub layout: LayoutMode,
+    /// How notes are shown: off, inline or detail (cycled with `N`, saved in settings).
+    pub notes_view: NotesView,
     /// Show the big title banner when the screen has room (toggled with `b`, saved in
     /// settings; on unless switched off).
     pub show_banner: bool,
@@ -217,6 +260,7 @@ impl App {
 
         // Read before `db` moves into the struct below (after a move, `db` can't be used here).
         let layout = LayoutMode::parse(db.get_setting(settings_keys::LAYOUT)?.as_deref());
+        let notes_view = NotesView::parse(db.get_setting(settings_keys::NOTES_VIEW)?.as_deref());
         // Anything but an explicit "off" (including nothing saved yet) means on.
         let show_banner = db.get_setting(settings_keys::BANNER)?.as_deref() != Some("off");
         let week_start = WeekStart::parse(db.get_setting(settings_keys::WEEK_START)?.as_deref());
@@ -241,6 +285,7 @@ impl App {
             undo_offer: None,
             show_passed: false,
             layout,
+            notes_view,
             show_banner,
             week_start,
             calendar_grid: None,
@@ -561,6 +606,19 @@ impl App {
                 self.set_status(match self.layout {
                     LayoutMode::Split => "Layout: tasks and events share the screen 50/50",
                     LayoutMode::Fit => "Layout: events box fits its content",
+                });
+            }
+            Action::CycleNotes => {
+                self.notes_view = self.notes_view.next();
+                self.db
+                    .set_setting(settings_keys::NOTES_VIEW, self.notes_view.as_str())?;
+                // Say when a view needs more room, so the key never seems to do nothing.
+                self.set_status(match self.notes_view {
+                    NotesView::Off => "Notes: off (one line for the selected item)",
+                    NotesView::Inline => {
+                        "Notes: inline (shows when there's room beside the titles)"
+                    }
+                    NotesView::Detail => "Notes: detail (shows at 20+ rows)",
                 });
             }
             Action::TogglePassed => {
@@ -1073,6 +1131,31 @@ mod tests {
             .as_ref()
             .map(|s| s.text.clone())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn notes_view_defaults_to_off_and_round_trips() {
+        assert_eq!(NotesView::parse(None), NotesView::Off);
+        assert_eq!(NotesView::parse(Some("garbage")), NotesView::Off);
+        for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
+            assert_eq!(NotesView::parse(Some(view.as_str())), view);
+            assert_eq!(view.next().next().next(), view, "three presses go around");
+        }
+    }
+
+    #[test]
+    fn capital_n_cycles_the_notes_view_and_saves_it() {
+        let dec10 = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let (mut app, _) = app_with_advent(true, dec10);
+        assert_eq!(app.notes_view, NotesView::Off);
+        for expected in [NotesView::Inline, NotesView::Detail, NotesView::Off] {
+            app.handle_key(press(KeyCode::Char('N')));
+            assert_eq!(app.notes_view, expected);
+            // Saved at once, so the next start opens in the same view.
+            let saved = app.db.get_setting(settings_keys::NOTES_VIEW).unwrap();
+            assert_eq!(saved.as_deref(), Some(expected.as_str()));
+            assert!(status(&app).starts_with(&format!("Notes: {}", expected.as_str())));
+        }
     }
 
     #[test]
