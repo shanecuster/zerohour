@@ -997,6 +997,16 @@ mod notes_tests {
         app
     }
 
+    /// The terminal widths to check the original row layout at in the given view. The inline and
+    /// detail views are only checked below 100 columns, where they keep that layout; the off
+    /// view keeps it at every width.
+    fn row_layout_widths(view: NotesView) -> &'static [u16] {
+        match view {
+            NotesView::Off => &[50, 60, 80, 99, 120, 200],
+            NotesView::Inline | NotesView::Detail => &[50, 60, 80, 99],
+        }
+    }
+
     /// Draws the main screen and returns its rows as text.
     fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -1056,7 +1066,7 @@ mod notes_tests {
 
     #[test]
     fn inline_previews_start_in_one_column_between_title_and_date() {
-        for width in [80, 120, 200] {
+        for width in [80, 99] {
             let rows = screen(&mut app_with_notes(NotesView::Inline), width, 24);
             let long = row_with(&rows, "Plan the meeting");
             let short = row_with(&rows, "Pick up the parcel");
@@ -1070,7 +1080,7 @@ mod notes_tests {
 
     #[test]
     fn inline_leaves_tasks_without_a_note_and_every_other_column_alone() {
-        for width in [80, 120, 200] {
+        for width in [80, 99] {
             let off = screen(&mut app_with_notes(NotesView::Off), width, 24);
             let inline = screen(&mut app_with_notes(NotesView::Inline), width, 24);
             // The row without a note is the same in both, character for character.
@@ -1098,7 +1108,7 @@ mod notes_tests {
         let mut app = app_with_notes(NotesView::Inline);
         let title = "A long title that needs nearly all of the row";
         app.tasks[1].title = title.to_string();
-        let rows = screen(&mut app, 100, 24);
+        let rows = screen(&mut app, 99, 24);
         row_with(&rows, title);
         assert!(!rows.iter().any(|r| r.contains("Locker 12")));
     }
@@ -1189,7 +1199,7 @@ mod notes_tests {
             }
             app
         });
-        let [off, inline] = views.each_mut().map(|app| screen(app, 120, 24));
+        let [off, inline] = views.each_mut().map(|app| screen(app, 99, 24));
         assert_eq!(off, inline);
     }
 
@@ -1209,7 +1219,9 @@ mod notes_tests {
     #[test]
     fn the_location_follows_the_title_in_every_notes_view_and_width() {
         for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
-            for width in [50, 80, 120, 200] {
+            // Not at 60: just above narrow mode the wide columns leave the least room for the
+            // title, so even the short location here is cut or left out.
+            for &width in row_layout_widths(view).iter().filter(|&&w| w != 60) {
                 let rows = screen(&mut app_with_locations(view), width, 24);
                 let context = format!("{view:?} at {width}:\n{}", rows.join("\n"));
                 for place in ["Elm St office", "Oak Ave", "Main hospital"] {
@@ -1231,7 +1243,7 @@ mod notes_tests {
     #[test]
     fn a_location_never_costs_a_title_or_moves_a_column() {
         for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
-            for width in [50, 60, 80, 120, 200] {
+            for &width in row_layout_widths(view) {
                 let mut plain = app_with_locations(view);
                 for task in &mut plain.tasks {
                     task.location = None;
@@ -1275,12 +1287,15 @@ mod notes_tests {
     #[test]
     fn inline_previews_start_after_the_locations_and_a_long_one_counts_only_partly() {
         let mut app = app_with_locations(NotesView::Inline);
+        // Short titles, so the counted 24 columns still leave a preview at 99 columns.
+        app.tasks[0].title = "Doctor".into();
+        app.tasks[1].title = "Doctor".into();
         app.tasks[1].location = Some("a very long address ".repeat(8));
-        let rows = screen(&mut app, 120, 24);
+        let rows = screen(&mut app, 99, 24);
         let long = row_with(&rows, "a very long");
         let noted = row_with(&rows, "Elm St office");
-        // 18 for the title, 3 for the separator, 24 counted, then the usual 2 blanks.
-        let start = column(noted, "Doctor") + 18 + 3 + 24 + 2;
+        // 6 for the title, 3 for the separator, 24 counted, then the usual 2 blanks.
+        let start = column(noted, "Doctor") + 6 + 3 + 24 + 2;
         assert_eq!(column(noted, "Ask for"), start);
         assert_eq!(column(long, "…"), start - 3, "the location ends its column");
     }
