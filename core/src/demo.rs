@@ -5,7 +5,8 @@
 //! relative to "now", so the demo always looks current:
 //!
 //! - eight open tasks with a mix of priorities: one due later today at a set time, one overdue,
-//!   one repeating Mon–Thu at 2:00 PM, one with notes;
+//!   one repeating Mon–Thu at 2:00 PM. Five have notes, from a few words to a long one, and
+//!   three have none, so the notes views (`N` in the TUI) have something to show;
 //! - five upcoming events: Christmas (yearly), a trip, a concert, a product launch, and a
 //!   monthly book club. None of them is in the past;
 //! - twelve weeks of completion history for the stats screen: busier and quieter weeks, a
@@ -106,7 +107,7 @@ pub fn seed<Tz: TimeZone>(db: &Db, now: NaiveDateTime, tz: &Tz) -> Result<()> {
             Some(due_today.date()),
             Some(due_today.time()),
             RepeatRule::None,
-            None,
+            Some("Cover the schedule change and the two open questions from Tuesday"),
         ),
         // The one overdue task: it was due yesterday.
         (
@@ -123,7 +124,7 @@ pub fn seed<Tz: TimeZone>(db: &Db, now: NaiveDateTime, tz: &Tz) -> Result<()> {
             Some(next_report_day(now)),
             Some(report_time),
             RepeatRule::Weekdays(DaySet::MON_THU),
-            None,
+            Some("Numbers are in the shared sheet"),
         ),
         (
             "Book a cabin for the lake trip",
@@ -139,7 +140,11 @@ pub fn seed<Tz: TimeZone>(db: &Db, now: NaiveDateTime, tz: &Tz) -> Result<()> {
             Some(day(4)),
             None,
             RepeatRule::None,
-            None,
+            Some(
+                "Compare at least three quotes before the old policy runs out. Ask about the \
+                 discount for low mileage, whether roadside assistance is included, and if \
+                 paying for the whole year at once is cheaper than paying monthly.",
+            ),
         ),
         (
             "Water the plants",
@@ -158,7 +163,7 @@ pub fn seed<Tz: TimeZone>(db: &Db, now: NaiveDateTime, tz: &Tz) -> Result<()> {
                 n: 2,
                 unit: Unit::Weeks,
             },
-            None,
+            Some("External drive is in the desk drawer"),
         ),
         (
             "Finish book club novel",
@@ -184,9 +189,19 @@ pub fn seed<Tz: TimeZone>(db: &Db, now: NaiveDateTime, tz: &Tz) -> Result<()> {
     // Every event, repeating or not, is stored at its NEXT occurrence, so no date is in the past.
     let events: [SampleEvent; 5] = [
         ("Christmas", next_christmas(today), RepeatRule::Yearly, None),
-        ("Product launch", day(5), RepeatRule::None, None),
+        (
+            "Product launch",
+            day(5),
+            RepeatRule::None,
+            Some("Doors open at 6. Bring the banner and spare name tags"),
+        ),
         ("Book club night", day(8), RepeatRule::Monthly, None),
-        ("Jazz concert in the park", day(13), RepeatRule::None, None),
+        (
+            "Jazz concert in the park",
+            day(13),
+            RepeatRule::None,
+            Some("Bring a blanket; the lawn has no chairs"),
+        ),
         (
             "Weekend trip to the lake",
             day(26),
@@ -422,6 +437,18 @@ mod tests {
                 .filter(|i| i.date == Some(today) && i.due_time.is_some_and(|t| t > now.time()))
                 .count();
             assert!(timed_today >= 1, "at {now}");
+            // Some tasks and events have notes and some don't, and one note is long enough to
+            // need wrapping, so every case of the notes views can be seen in the demo.
+            for list in [&tasks, &events] {
+                assert!(list.iter().any(|i| i.notes.is_some()));
+                assert!(list.iter().any(|i| i.notes.is_none()));
+            }
+            assert!(
+                tasks
+                    .iter()
+                    .filter_map(|i| i.notes.as_ref())
+                    .any(|note| note.len() > 200)
+            );
             // The weekly report repeats Mon–Thu at 2 PM.
             assert!(tasks.iter().any(|i| {
                 i.repeat == RepeatRule::Weekdays(DaySet::MON_THU)
