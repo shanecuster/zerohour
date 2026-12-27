@@ -749,6 +749,29 @@ mod tests {
     }
 
     #[test]
+    fn a_location_syncs_as_a_version_6_document_and_can_be_cleared() {
+        let server = FakeCouch::new("zerohour");
+        let (mut laptop, mut phone) = (device(), device());
+        let mut item = task("Doctor appointment", at(9));
+        item.location = Some("Elm St office".into());
+        laptop.insert_item(&item).unwrap();
+        sync(&mut laptop, &server, at(9));
+        assert_eq!(server.doc(&item_doc_id(&item.id)).unwrap()["v"], 6);
+        sync(&mut phone, &server, at(10));
+        assert_eq!(phone.get_item(&item.id).unwrap().unwrap(), item);
+
+        // Clearing it on the phone reaches the laptop, and the document is v1 again.
+        item.location = None;
+        phone.update_item(&mut item, at(11)).unwrap();
+        sync(&mut phone, &server, at(11));
+        sync(&mut laptop, &server, at(12));
+        assert_eq!(laptop.get_item(&item.id).unwrap().unwrap().location, None);
+        let doc = server.doc(&item_doc_id(&item.id)).unwrap();
+        assert_eq!(doc["v"], 1);
+        assert!(doc.get("location").is_none());
+    }
+
+    #[test]
     fn foreign_newer_and_broken_documents_are_skipped() {
         let server = FakeCouch::new("zerohour");
         server.put(json!({ "_id": "_design/app", "views": {} }));

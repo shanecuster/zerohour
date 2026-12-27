@@ -45,6 +45,10 @@
 //!   item back *without* them, silently wiping the range. As v5, older builds skip the item
 //!   instead. Only items that use either field are written as v5; it skips v4 so that a
 //!   stray v4 document can never be mistaken for the new format.
+//! - `v: 6`: adds `"location": "Elm St office"`, written only when set. The bump is there for the
+//!   same reason as v5: an older build would ignore the field and drop it on its next edit.
+//!   Only items with a location are written as v6, whatever else they use; clearing the
+//!   location takes the item back to the version it needs without one.
 //!
 //! Deletions use our own `"deleted": true`, not CouchDB's `_deleted`: a CouchDB deletion
 //! ("tombstone") throws away every field, including the `updated_at` that conflict
@@ -57,7 +61,7 @@ use crate::db::{date_from_db, date_to_db, time_from_db, time_to_db, ts_from_db, 
 use crate::model::{Completion, Item, Kind, Priority, RepeatRule};
 
 /// The newest document format this build understands (and writes, when an item needs it).
-pub const DOC_VERSION: u64 = 5;
+pub const DOC_VERSION: u64 = 6;
 
 /// The version of the earlier, unreleased design (see the module docs): read, but its extra
 /// fields are ignored.
@@ -66,13 +70,18 @@ const ABANDONED_V4: u64 = 4;
 /// The format version an item needs: the lowest one that can represent it, so older builds
 /// keep syncing everything they can read.
 ///
-/// - 5: an end date or a stop marker (whatever else it has).
+/// - 6: a location (whatever else it has).
+/// - 5: an end date or a stop marker.
 /// - 3: an Nth-weekday repeat.
 /// - 2: a due time or a weekday-set repeat.
 /// - 1: everything else.
 ///
 /// (4 is never written; see the module docs.)
 pub fn item_doc_version(item: &Item) -> u64 {
+    // Newest feature first: the first match is the lowest version that can hold everything.
+    if item.location.is_some() {
+        return 6;
+    }
     if item.end_date.is_some() || item.reminders_stopped_for.is_some() {
         return 5;
     }
@@ -161,6 +170,10 @@ pub fn item_to_doc(item: &Item, rev: Option<&str>) -> Value {
                 Value::String(date_to_db(start)),
             );
         }
+    }
+    // The v6 field, likewise.
+    if let (Some(location), Some(object)) = (&item.location, doc.as_object_mut()) {
+        object.insert("location".into(), Value::String(location.clone()));
     }
     add_rev(&mut doc, rev);
     doc
@@ -480,6 +493,56 @@ mod tests {
                 Err(DocProblem::NewerVersion(5))
             );
         }
+    }
+
+    #[test]
+    fn only_items_with_a_location_are_version_6() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 22, 10, 0, 0).unwrap();
+        // One item for each older version: plain, timed, Nth weekday, with an end date.
+        let plain = Item::new(Kind::Task, "Doctor appointment", now);
+        let mut timed = plain.clone();
+        timed.due_time = chrono::NaiveTime::from_hms_opt(14, 0, 0);
+        let mut nth = plain.clone();
+        nth.repeat = RepeatRule::NthWeekday {
+            nth: crate::model::Ordinal::First,
+            weekday: chrono::Weekday::Fri,
+            month: None,
+        };
+        let mut ranged = advent(now);
+        ranged.end_date = NaiveDate::from_ymd_opt(2026, 12, 24);
+
+        for (mut item, version) in [(plain, 1), (timed, 2), (nth, 3), (ranged, 5)] {
+            // Without a location: the version it always had, and no such field.
+            let before = item_to_doc(&item, None);
+            assert_eq!(before["v"], version);
+            assert!(before.get("location").is_none());
+            // Builds from that version on still read it.
+            assert_eq!(check_version_up_to(&before, version), Ok(()));
+
+            // With one: v6, it comes back whole, and the last release (v5) skips it as newer.
+            item.location = Some("Elm St office".into());
+            let doc = item_to_doc(&item, None);
+            assert_eq!(doc["v"], 6);
+            assert_eq!(doc["location"], "Elm St office");
+            assert_eq!(item_from_doc(&doc).unwrap(), item);
+            assert_eq!(
+                check_version_up_to(&doc, 5),
+                Err(DocProblem::NewerVersion(6))
+            );
+
+            // Cleared again: exactly the document from before.
+            item.location = None;
+            assert_eq!(item_to_doc(&item, None), before);
+        }
+    }
+
+    #[test]
+    fn a_location_that_is_not_text_is_reported_as_broken() {
+        let mut item = sample_item();
+        item.location = Some("Elm St office".into());
+        let mut doc = item_to_doc(&item, None);
+        doc["location"] = json!(42);
+        assert!(matches!(item_from_doc(&doc), Err(DocProblem::Invalid(_))));
     }
 
     #[test]
