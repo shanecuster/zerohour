@@ -308,6 +308,7 @@ impl Form {
             Field::Time => Some(&mut self.input.time_text),
             Field::EveryN => Some(&mut self.input.every_n),
             Field::EndDate => Some(&mut self.input.end_text),
+            Field::Location => Some(&mut self.input.location),
             Field::Notes => Some(&mut self.input.notes),
             _ => None,
         }
@@ -558,6 +559,7 @@ fn field_value(form: &Form, field: Field, focused: bool, width: usize) -> String
                 Field::Time => &form.input.time_text,
                 Field::EveryN => &form.input.every_n,
                 Field::EndDate => &form.input.end_text,
+                Field::Location => &form.input.location,
                 _ => &form.input.notes,
             };
             debug_assert!(field.is_text());
@@ -846,6 +848,66 @@ mod tests {
         assert_eq!(form.input.validate(today()).unwrap().repeat, item.repeat);
     }
 
+    /// The last two arms of `text_mut` and `field_value` catch every other field, so the
+    /// compiler can't point out a text field that was forgotten there. This does.
+    #[test]
+    fn every_text_field_takes_typing_and_shows_its_own_text() {
+        for kind in [Kind::Task, Kind::Event] {
+            let mut form = task_form();
+            form.input.kind = kind;
+            // A custom repeat shows every text row there is ("Every" and the end date too).
+            form.input.repeat = RepeatChoice::Custom;
+            let texts: Vec<Field> = form.fields().into_iter().filter(|f| f.is_text()).collect();
+            assert!(texts.contains(&Field::Location));
+            for (i, &field) in texts.iter().enumerate() {
+                focus_on(&mut form, field);
+                // Digits, so "Every" accepts them too; a different text for each field.
+                let typed = format!("7{i}");
+                type_text(&mut form, &typed);
+                let value = form.input.field_value(field);
+                assert!(value.ends_with(&typed), "{field:?} holds {value:?}");
+                let shown = field_value(&form, field, false, 40);
+                assert!(shown.ends_with(&typed), "{field:?} shows {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_location_that_is_too_long_shows_the_message_and_stays_open() {
+        let mut form = task_form();
+        type_text(&mut form, "Doctor appointment");
+        form.input.location = "x".repeat(201);
+        let outcome = form.handle_key(key(KeyCode::Enter), today());
+        assert!(matches!(outcome, FormOutcome::Continue));
+        assert_dialog_shows(
+            &form,
+            &["The location is too long: 201 characters, and 200 fit."],
+        );
+    }
+
+    /// The tallest form there is, with a wrapped error, must fit a standard 24-row terminal.
+    #[test]
+    fn the_longest_form_still_fits_24_rows() {
+        use crate::ui::test_support::{assert_shows, screen_text};
+        let mut form = task_form();
+        form.input.repeat = RepeatChoice::NthWeekday;
+        form.error = Some("The location is too long: 201 characters, and 200 fit.".into());
+        let screen = screen_text(80, 24, |frame| {
+            let theme = &zerohour_core::theme::THEMES[0];
+            draw(frame, &form, theme, IconMode::Unicode, today());
+        });
+        assert_shows(
+            &screen,
+            80,
+            &[
+                "Location",
+                "Notes",
+                "201 characters, and 200 fit.",
+                "Enter save · Esc cancel",
+            ],
+        );
+    }
+
     /// Renders the dialog at each test width and checks that every expected text is complete.
     fn assert_dialog_shows(form: &Form, expected: &[&str]) {
         use crate::ui::test_support::{WIDTHS, assert_shows, screen_text};
@@ -881,6 +943,7 @@ mod tests {
                 "Due date",
                 "Due time",
                 "Repeat",
+                "Location",
                 "Notes",
                 "e.g. 12/25, 2026-12-25, +3d, +2w, tomorrow, fri",
                 "e.g. 2pm, 2:30 pm, 14:30 (empty = any time that day)",
