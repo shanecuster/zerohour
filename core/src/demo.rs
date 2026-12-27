@@ -6,7 +6,8 @@
 //!
 //! - eight open tasks with a mix of priorities: one due later today at a set time, one overdue,
 //!   one repeating Mon–Thu at 2:00 PM. Five have notes, from a few words to a long one, and
-//!   three have none, so the notes views (`N` in the TUI) have something to show;
+//!   three have none, so the notes views (`N` in the TUI) have something to show. Two tasks and
+//!   three events have a location (see [`LOCATIONS`]);
 //! - five upcoming events: Christmas (yearly), a trip, a concert, a product launch, and a
 //!   monthly book club. None of them is in the past;
 //! - twelve weeks of completion history for the stats screen: busier and quieter weeks, a
@@ -79,6 +80,25 @@ type SampleTask = (
 
 /// One sample event: (title, date, repeat, notes).
 type SampleEvent = (&'static str, NaiveDate, RepeatRule, Option<&'static str>);
+
+/// Where some of the sample items take place, by title. A short table of its own, because most
+/// samples have no location. All places are made up.
+const LOCATIONS: [(&str, &str); 5] = [
+    ("Renew car insurance", "Agency on 2nd Street"),
+    ("Book a cabin for the lake trip", "Pine Lake"),
+    ("Product launch", "Riverside Hall, main entrance"),
+    ("Book club night", "Back room of the corner café"),
+    ("Jazz concert in the park", "North lawn"),
+];
+
+/// The sample location for the item with this title, if it has one.
+fn location_of(title: &str) -> Option<String> {
+    LOCATIONS
+        .iter()
+        // `|(t, _)|` takes each pair apart; `_` ignores the half that isn't needed.
+        .find(|(t, _)| *t == title)
+        .map(|(_, place)| place.to_string())
+}
 
 /// Fills the database with sample tasks, events, and completion history.
 ///
@@ -182,6 +202,7 @@ pub fn seed<Tz: TimeZone>(db: &Db, now: NaiveDateTime, tz: &Tz) -> Result<()> {
         item.repeat = repeat;
         // `Option::map` turns `Some(&str)` into `Some(String)` and leaves `None` alone.
         item.notes = notes.map(str::to_string);
+        item.location = location_of(title);
         db.insert_item(&item)?;
     }
 
@@ -214,6 +235,7 @@ pub fn seed<Tz: TimeZone>(db: &Db, now: NaiveDateTime, tz: &Tz) -> Result<()> {
         item.date = Some(date);
         item.repeat = repeat;
         item.notes = notes.map(str::to_string);
+        item.location = location_of(title);
         db.insert_item(&item)?;
     }
 
@@ -443,6 +465,9 @@ mod tests {
                 assert!(list.iter().any(|i| i.notes.is_some()));
                 assert!(list.iter().any(|i| i.notes.is_none()));
             }
+            // Every sample location found its item (a renamed title would lose its own).
+            let located = open.iter().filter(|i| i.location.is_some()).count();
+            assert_eq!(located, LOCATIONS.len());
             assert!(
                 tasks
                     .iter()
