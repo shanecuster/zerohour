@@ -7,6 +7,8 @@
 //!
 //! Submodules:
 //! - [`list`]     — the main screen: Tasks section above, Events section below.
+//! - [`grid`]     — the column widths Tasks and Events share on wide terminals.
+//! - [`notes`]    — the notes detail panel under the lists.
 //! - [`add`]      — the add/edit dialog (also owns that dialog's state and keys).
 //! - [`banner`]   — the big "zerohour" title and tagline at the top of the main screen.
 //! - [`calendar`] — the month-grid date picker that opens over the add/edit dialog.
@@ -21,6 +23,7 @@
 pub mod add;
 pub mod banner;
 pub mod calendar;
+pub mod grid;
 pub mod help;
 pub mod list;
 pub mod notes;

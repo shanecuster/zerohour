@@ -32,6 +32,11 @@
 //! notes view: "Doctor appointment · Elm St office". The title gets its space first; the
 //! location gets what's left, and is left out when that's too little to be useful.
 //!
+//! **Grid**: in the inline view on terminals of [`GRID_WIDTH`]+ columns, both boxes
+//! share one set of columns instead (title, location, time, notes; see `grid.rs`), and events
+//! show their notes too. The priority is then only the icon, and an event's repeat label
+//! follows its title.
+//!
 //! **Narrow mode** (under [`NARROW_WIDTH`] columns): the priority text, repeat label and date
 //! columns are dropped, countdowns get shorter ("3d"), and long titles end in `…`.
 
@@ -47,6 +52,7 @@ use zerohour_core::model::{Item, Priority};
 use zerohour_core::theme::{Slot, Theme};
 use zerohour_core::view::{self, EventRow, Label};
 
+use super::grid::{GRID_WIDTH, Grid, GridItem};
 use super::{NARROW_WIDTH, banner, color, notes, screen_block, truncate, width_u16};
 use crate::app::{App, LayoutMode, NotesView};
 
@@ -141,8 +147,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     if banner_height > 0 {
         banner::draw(frame, banner_area, app);
     }
-    draw_tasks(frame, tasks_area, app, narrow, show_dates);
-    draw_events(frame, events_area, app, narrow, show_dates);
+    // On a wide terminal the inline view puts both lists in one grid. `unzip` splits the pair
+    // into two `Option`s: both `Some` with the grid, both `None` without it.
+    let use_grid = app.notes_view == NotesView::Inline && area.width >= GRID_WIDTH;
+    let (task_grid, event_grid) = use_grid.then(|| grid_rows(app, inner.width)).unzip();
+    draw_tasks(frame, tasks_area, app, narrow, show_dates, task_grid);
+    draw_events(frame, events_area, app, narrow, show_dates, event_grid);
     if show_panel {
         notes::draw(frame, notes_area, app);
     }
@@ -245,8 +255,78 @@ fn section_block<'a>(
         .padding(Padding::horizontal(1))
 }
 
-/// The Tasks section.
-fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_dates: bool) {
+/// One list's rows laid out in the shared grid, with the column widths to draw them in.
+struct GridRows {
+    /// One table row per item.
+    rows: Vec<Row<'static>>,
+    /// The column widths; the same in both lists.
+    constraints: Vec<Constraint>,
+}
+
+/// Lays out both lists in one grid, for section boxes `box_width` columns wide. Returns the
+/// tasks' rows and the events' rows.
+fn grid_rows(app: &App, box_width: u16) -> (GridRows, GridRows) {
+    let tasks: Vec<GridItem> = app.tasks.iter().map(|t| task_grid_item(t, app)).collect();
+    let events: Vec<GridItem> = app.events.iter().map(|e| event_grid_item(e, app)).collect();
+    let grid = Grid::new(row_width(box_width), &tasks, &events);
+    // `into_iter` hands over the items themselves, so `row` can move their texts into cells.
+    let lay_out = |items: Vec<GridItem>| GridRows {
+        rows: items
+            .into_iter()
+            .map(|item| grid.row(item, app.theme))
+            .collect(),
+        constraints: grid.constraints(),
+    };
+    (lay_out(tasks), lay_out(events))
+}
+
+/// A task's texts and colors for the grid.
+fn task_grid_item(task: &Item, app: &App) -> GridItem {
+    let (theme, mode) = (app.theme, app.icon_mode);
+    let title_color = color(theme.slot(view::task_title_slot(task, app.now)));
+    let prio_color = priority_color(task.priority, theme);
+    // The grid is never used in narrow mode, so the due text is always the full one.
+    let due = view::due_label(task, app.now, false, mode, app.time_format);
+    GridItem {
+        marker: icon_span(Icon::Task, mode, color(theme.task)),
+        mark: icon_span(priority_icon(task.priority), mode, prio_color),
+        title: Span::styled(view::task_title(task, mode), Style::new().fg(title_color)),
+        repeat: String::new(),
+        location: view::location_text(task).unwrap_or_default(),
+        time: label_span(due, theme),
+        note: view::note_preview(task),
+    }
+}
+
+/// An event's texts and colors for the grid.
+fn event_grid_item(row: &EventRow, app: &App) -> GridItem {
+    let (theme, mode) = (app.theme, app.icon_mode);
+    // The bell or crossed-out bell of an event with daily reminders. Other events leave the
+    // cell empty: the tasks have their priority icon there, so the column is always needed.
+    let mark = match view::reminder_mark(&row.item, app.today) {
+        Some((icon, slot)) => icon_span(icon, mode, color(theme.slot(slot))),
+        None => Span::raw(""),
+    };
+    GridItem {
+        marker: icon_span(Icon::Event, mode, color(theme.event)),
+        mark,
+        title: Span::styled(row.item.title.clone(), Style::new().fg(color(theme.fg))),
+        repeat: view::repeat_text(&row.item, mode),
+        location: view::location_text(&row.item).unwrap_or_default(),
+        time: label_span(view::event_label(row, false), theme),
+        note: view::note_preview(&row.item),
+    }
+}
+
+/// The Tasks section. With `grid` it draws those rows; without, it lays out its own.
+fn draw_tasks(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    narrow: bool,
+    show_dates: bool,
+    grid: Option<GridRows>,
+) {
     let theme = app.theme;
     let mode = app.icon_mode;
     let today = app.today;
@@ -267,6 +347,15 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
         ))
         .block(block);
         frame.render_widget(hint, area);
+        return;
+    }
+
+    // Select a row in this table only if the selection is inside the Tasks section.
+    let selected = (app.selected < app.tasks.len()).then_some(app.selected);
+    app.task_table.select(selected);
+    if let Some(GridRows { rows, constraints }) = grid {
+        let table = section_table(rows, constraints, block, theme);
+        frame.render_stateful_widget(table, area, &mut app.task_table);
         return;
     }
 
@@ -366,15 +455,19 @@ fn draw_tasks(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_d
         })
         .collect();
 
-    // Select a row in this table only if the selection is inside the Tasks section.
-    let selected = (app.selected < app.tasks.len()).then_some(app.selected);
-    app.task_table.select(selected);
     let table = section_table(rows, constraints(&fixed, flexible_index), block, theme);
     frame.render_stateful_widget(table, area, &mut app.task_table);
 }
 
-/// The Events section.
-fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_dates: bool) {
+/// The Events section. With `grid` it draws those rows; without, it lays out its own.
+fn draw_events(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    narrow: bool,
+    show_dates: bool,
+    grid: Option<GridRows>,
+) {
     let theme = app.theme;
     let mode = app.icon_mode;
     let block = section_block(
@@ -392,6 +485,14 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
         ))
         .block(block);
         frame.render_widget(hint, area);
+        return;
+    }
+
+    let selected = app.selected.checked_sub(app.tasks.len());
+    app.event_table.select(selected);
+    if let Some(GridRows { rows, constraints }) = grid {
+        let table = section_table(rows, constraints, block, theme);
+        frame.render_stateful_widget(table, area, &mut app.event_table);
         return;
     }
 
@@ -460,8 +561,6 @@ fn draw_events(frame: &mut Frame, area: Rect, app: &mut App, narrow: bool, show_
         })
         .collect();
 
-    let selected = app.selected.checked_sub(app.tasks.len());
-    app.event_table.select(selected);
     let table = section_table(rows, constraints(&fixed, title_index), block, theme);
     frame.render_stateful_widget(table, area, &mut app.event_table);
 }
@@ -535,9 +634,14 @@ fn due_column_width(longest: u16, narrow: bool) -> u16 {
 /// How many columns the title gets: the box's inner width minus the fixed columns and the
 /// gaps between all columns. We need the number to know where to put the `…`.
 fn title_width(area: Rect, fixed: &[u16]) -> usize {
-    let inner = area.width.saturating_sub(4); // left + right border and padding
     let gaps = COLUMN_SPACING * fixed.len() as u16; // fixed columns + title = len + 1 columns
-    inner.saturating_sub(fixed.iter().sum::<u16>() + gaps) as usize
+    row_width(area.width).saturating_sub(usize::from(fixed.iter().sum::<u16>() + gaps))
+}
+
+/// The columns a row has in a section box `box_width` wide: minus the left and right borders
+/// and padding.
+fn row_width(box_width: u16) -> usize {
+    usize::from(box_width.saturating_sub(4))
 }
 
 /// The background/bold style of the selected row.
@@ -1340,5 +1444,132 @@ mod notes_tests {
         let without = screen(&mut app, 80, 24);
         assert_eq!(rows[..15], without[..15]);
         assert!(without[17].contains("Locker 12"));
+    }
+
+    // ---- the shared grid (100+ columns) ----------------------------------------------------
+
+    /// The views that use the grid on a wide terminal.
+    const GRID_VIEWS: [NotesView; 1] = [NotesView::Inline];
+
+    /// Terminal widths to check the grid at, including its first one.
+    const GRID_WIDTHS: [u16; 5] = [100, 120, 139, 140, 200];
+
+    #[test]
+    fn tasks_and_events_line_up_in_the_grid() {
+        use zerohour_core::clock::TimeFormat;
+        for view in GRID_VIEWS {
+            for (width, format) in GRID_WIDTHS
+                .into_iter()
+                .flat_map(|w| [(w, TimeFormat::Hour12), (w, TimeFormat::Hour24)])
+            {
+                let mut app = app_with_locations(view);
+                app.time_format = format;
+                // The longest due text there is, on a task without a location.
+                app.tasks[2].date = Some(today());
+                app.tasks[2].due_time = chrono::NaiveTime::from_hms_opt(23, 0, 0);
+                let rows = screen(&mut app, width, 24);
+                let context = format!("{view:?} {format:?} at {width}:\n{}", rows.join("\n"));
+                let task = row_with(&rows, "Elm St");
+                let timed = row_with(&rows, "Locker");
+                let event = row_with(&rows, "Main ho");
+                assert_eq!(column(task, "Doctor"), column(event, "Doctor"), "{context}");
+                assert_eq!(
+                    column(task, "Elm St"),
+                    column(event, "Main ho"),
+                    "{context}"
+                );
+                assert_eq!(
+                    column(task, "due in"),
+                    column(event, "20 days"),
+                    "{context}"
+                );
+                assert_eq!(column(task, "due in"), column(timed, "today "), "{context}");
+                assert_eq!(column(task, "Ask"), column(event, "Pack"), "{context}");
+                assert_eq!(column(task, "Ask"), column(timed, "Locker"), "{context}");
+                // The timed text is whole, with two blanks after it.
+                assert!(timed.contains("in 14h  Locker"), "{context}");
+                // The priority is only an icon here.
+                assert!(!task.contains("Medium"), "{context}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_grid_starts_at_its_minimum_width_and_never_in_the_off_view() {
+        for view in GRID_VIEWS {
+            let below = screen(&mut app_with_locations(view), GRID_WIDTH - 1, 24);
+            row_with(&below, "Doctor appointment · Elm St office");
+            let at = screen(&mut app_with_locations(view), GRID_WIDTH, 24);
+            row_with(&at, "Doctor appointment  Elm St");
+        }
+        for width in GRID_WIDTHS {
+            let rows = screen(&mut app_with_locations(NotesView::Off), width, 24);
+            let row = row_with(&rows, "Doctor appointment · Elm St office");
+            assert!(row.contains("Medium"), "{row}");
+        }
+    }
+
+    #[test]
+    fn grid_notes_run_to_the_edge_of_the_box() {
+        for view in GRID_VIEWS {
+            for width in GRID_WIDTHS {
+                let rows = screen(&mut app_with_notes(view), width, 24);
+                // LONG_NOTE fits nowhere, so its "…" is the last thing before the padding.
+                let row = row_with(&rows, "Plan the meeting");
+                assert!(row.ends_with("… ││"), "{view:?} at {width}: {row}");
+            }
+        }
+    }
+
+    #[test]
+    fn grid_titles_are_whole_when_the_notes_have_room() {
+        let title = &"t".repeat(70);
+        for view in GRID_VIEWS {
+            let mut app = app_with_locations(view);
+            app.tasks[1].title = title.clone();
+            row_with(&screen(&mut app, 200, 24), title);
+            // With less room it's cut to the cap, and every other title is still whole.
+            let rows = screen(&mut app, 120, 24);
+            row_with(&rows, &format!("{}…  ", &title[..39]));
+            row_with(&rows, "Pick up the parcel");
+        }
+    }
+
+    #[test]
+    fn a_running_repeating_event_keeps_its_bell_days_and_repeat_label_in_the_grid() {
+        use zerohour_core::model::RepeatRule;
+        for view in GRID_VIEWS {
+            let mut app = app_with_notes(view);
+            let mut event = Item::new(Kind::Event, "Winter market", chrono::Utc::now());
+            event.date = Some(today() - TimeDelta::days(2));
+            event.end_date = Some(today() + TimeDelta::days(5));
+            event.repeat = RepeatRule::Yearly;
+            let items = [app.events[0].item.clone(), event];
+            app.events = view::event_rows(&items, today(), false);
+            let rows = screen(&mut app, 120, 24);
+            let running = row_with(&rows, "Winter market");
+            assert!(running.contains("◷ ♪ Winter market ↻ yearly "), "{running}");
+            // Its days line up with the other event's, whose bell cell is empty.
+            let other = row_with(&rows, "◷   Lake trip");
+            assert_eq!(column(running, "5 days left"), column(other, "20 days"));
+        }
+    }
+
+    #[test]
+    fn the_grid_leaves_out_columns_nobody_uses_and_survives_empty_lists() {
+        for view in GRID_VIEWS {
+            // No locations: the time follows the longest title directly.
+            let rows = screen(&mut app_with_notes(view), 120, 24);
+            row_with(&rows, "Pick up the parcel  due in 5d");
+
+            // Either list empty: the usual hint, and the other list still in the grid.
+            let mut app = app_with_notes(view);
+            app.tasks.clear();
+            let rows = screen(&mut app, 120, 24);
+            row_with(&rows, "Nothing to do.");
+            row_with(&rows, "◷   Lake trip");
+            app.events.clear();
+            row_with(&screen(&mut app, 120, 24), "No countdowns yet.");
+        }
     }
 }
