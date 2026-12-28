@@ -337,7 +337,9 @@ pub fn when_text(item: &Item, today: NaiveDate, mode: IconMode, time_format: Tim
     parts.join(" · ")
 }
 
-/// The "due in 3d" text for a task, and which color slot to draw it in.
+/// The "due in 3d" text for a task, and which color slot to draw it in: `Danger` once overdue,
+/// `Warn` today and tomorrow, and the Tasks color (`Task`) after that. Far-off events do the
+/// same with the Events color (see [`countdown_label`]).
 ///
 /// `narrow` gives the short forms ("3d", "tmrw") used under 60 columns and on the phone.
 /// Tasks with a due time get the timed forms (see [`timed_due_label`]) from their due day on;
@@ -380,7 +382,7 @@ pub fn due_label(
     let slot = match days {
         d if d < 0 => Slot::Danger,
         0 | 1 => Slot::Warn,
-        _ => Slot::Muted,
+        _ => Slot::Task,
     };
     Label::plain(text, slot)
 }
@@ -416,7 +418,7 @@ fn timed_due_label(
     };
     let slot = match days {
         0 | 1 => Slot::Warn,
-        _ => Slot::Muted,
+        _ => Slot::Task,
     };
     Label::plain(text, slot)
 }
@@ -790,7 +792,7 @@ mod tests {
         let cases = [
             (Some(0), "due today", "today", Slot::Warn),
             (Some(1), "due tomorrow", "tmrw", Slot::Warn),
-            (Some(3), "due in 3d", "3d", Slot::Muted),
+            (Some(3), "due in 3d", "3d", Slot::Task),
             (Some(-2), "! 2d overdue", "!2d", Slot::Danger),
         ];
         for (days, wide, narrow, slot) in cases {
@@ -815,7 +817,7 @@ mod tests {
         let cases = [
             (0, (12, 0), "today 12:00 PM · in 11h", "11h", Slot::Warn),
             (1, (12, 0), "tomorrow 12:00 PM", "12PM", Slot::Warn),
-            (3, (12, 0), "in 3d · 12:00 PM", "3d", Slot::Muted),
+            (3, (12, 0), "in 3d · 12:00 PM", "3d", Slot::Task),
             // Due yesterday: overdue by the day, so the untimed forms.
             (-1, (1, 30), "! 1d overdue", "!1d", Slot::Danger),
             (-3, (23, 0), "! 3d overdue", "!3d", Slot::Danger),
