@@ -124,6 +124,17 @@ impl NotesView {
             NotesView::Detail => NotesView::Off,
         }
     }
+
+    /// The status line's message after switching to this view. It says when a view needs more
+    /// room, so choosing it never seems to do nothing. `&'static str`: the texts are part of
+    /// the program itself, so they can be handed out without copying.
+    pub fn status_text(self) -> &'static str {
+        match self {
+            NotesView::Off => "Notes: off (one line for the selected item)",
+            NotesView::Inline => "Notes: inline (best at 100+ columns)",
+            NotesView::Detail => "Notes: detail (shows at 20+ rows)",
+        }
+    }
 }
 
 /// Which popup (if any) is open on top of the screen. Only one at a time.
@@ -612,12 +623,7 @@ impl App {
                 self.notes_view = self.notes_view.next();
                 self.db
                     .set_setting(settings_keys::NOTES_VIEW, self.notes_view.as_str())?;
-                // Say when a view needs more room, so the key never seems to do nothing.
-                self.set_status(match self.notes_view {
-                    NotesView::Off => "Notes: off (one line for the selected item)",
-                    NotesView::Inline => "Notes: inline (best at 100+ columns)",
-                    NotesView::Detail => "Notes: detail (shows at 20+ rows)",
-                });
+                self.set_status(self.notes_view.status_text());
             }
             Action::TogglePassed => {
                 self.show_passed = !self.show_passed;
