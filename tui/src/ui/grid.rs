@@ -15,6 +15,9 @@
 //!
 //! All items are measured, not just the rows on screen, so nothing moves while you scroll.
 //!
+//! The location has a color of its own, so the row doesn't read as one long grey line: the Tasks
+//! color (`task`), a blue or teal in every theme. The date and the repeat label stay muted.
+//!
 //! The blank gap between the columns grows with the terminal (see [`preferred_gap`]).
 //!
 //! **When there isn't room for everything**, the gap goes back to its minimum first (see
@@ -221,7 +224,9 @@ impl Grid {
         ];
         if self.location > 0 {
             let location = truncate(&item.location, self.location);
-            cells.push(Cell::from(Span::styled(location, muted)));
+            // The same color in both boxes: it says "this is a place", not "this is a task".
+            let place = Style::new().fg(color(theme.task));
+            cells.push(Cell::from(Span::styled(location, place)));
         }
         if self.date > 0 {
             cells.push(Cell::from(Span::styled(item.date, muted)));
