@@ -41,7 +41,8 @@ use zerohour_core::theme::Theme;
 
 use super::calendar::{self, Calendar, CalendarOutcome, GridArea};
 use super::{
-    centered, color, popup_block, popup_height, popup_text_width, tail_fit, truncate, wrapped_lines,
+    centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, tail_fit,
+    truncate, wrapped_lines,
 };
 use zerohour_core::calendar::add_months;
 
@@ -449,7 +450,8 @@ fn draw_fields(frame: &mut Frame, form: &Form, theme: &Theme, today: NaiveDate) 
                 .fg(color(theme.accent))
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::new().fg(color(theme.muted))
+            // The color of the dialog's border: blue for a task, the Events color for an event.
+            Style::new().fg(section_color)
         };
         // Values can't wrap (they're one input each), so the rare too-long one (the day
         // checkboxes on a narrow screen) is shortened with "…" instead.
@@ -578,14 +580,9 @@ fn field_value(form: &Form, field: Field, focused: bool, width: usize) -> String
 /// Previews start under the value column: "› " + an 11-wide label + " " = 14 columns.
 const PREVIEW_INDENT: &str = "              ";
 
-/// The dim list of keys at the bottom of a popup, wrapped onto more lines if it's too wide.
+/// The key hints at the bottom of the dialog, two columns in (see [`key_hint_lines`]).
 fn hint_lines(text: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
-    wrapped_lines(
-        &format!("  {text}"),
-        width,
-        2,
-        Style::new().fg(color(theme.muted)),
-    )
+    key_hint_lines(&format!("  {text}"), width, 2, theme)
 }
 
 #[cfg(test)]
@@ -1200,6 +1197,32 @@ mod tests {
             &task,
             &["Tab/↑↓ move · Ctrl+D/F2 calendar · Enter save · Esc cancel"],
         );
+    }
+
+    #[test]
+    fn labels_have_the_dialogs_color_and_examples_stay_quiet() {
+        use crate::ui::test_support::text_color;
+        use zerohour_core::theme::THEMES;
+
+        let mut form = task_form();
+        for theme in THEMES {
+            for (kind, section) in [(Kind::Task, theme.task), (Kind::Event, theme.event)] {
+                form.input.kind = kind;
+                // The title is focused, so "Notes" and "Location" are ordinary labels.
+                let shown = |text: &str| {
+                    text_color(80, 30, text, |frame| {
+                        draw_fields(frame, &form, theme, today());
+                    })
+                };
+                for label in ["Location", "Notes"] {
+                    assert_eq!(shown(label), color(section), "{}: {label}", theme.name);
+                }
+                assert_eq!(shown("› Title"), color(theme.accent), "{}", theme.name);
+                assert_eq!(shown("e.g. 12/25"), color(theme.muted), "{}", theme.name);
+                assert_eq!(shown("Enter"), color(theme.accent), "{}", theme.name);
+                assert_eq!(shown("save"), color(theme.muted), "{}", theme.name);
+            }
+        }
     }
 
     #[test]
