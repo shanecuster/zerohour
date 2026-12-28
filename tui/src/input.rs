@@ -41,6 +41,8 @@ pub enum Action {
     ToggleLayout,
     /// Cycle how notes are shown: off -> inline -> detail.
     CycleNotes,
+    /// Open the popup that chooses how notes are shown.
+    NotesPicker,
     /// Switch between 12-hour and 24-hour times.
     ToggleTimeFormat,
     /// Show or hide the big title banner.
@@ -88,6 +90,8 @@ pub fn main_action(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('n') => Action::Reminders,
         // Capital N (Shift+N): the terminal sends it as its own character, like `T` and `G`.
         KeyCode::Char('N') => Action::CycleNotes,
+        // `N` steps to the next notes view; capital V ("view") opens the list of all three.
+        KeyCode::Char('V') => Action::NotesPicker,
         KeyCode::Char('?') | KeyCode::F(1) => Action::Help,
         // `#[cfg]` on a match arm: in local-only builds this key simply does nothing, exactly
         // as before sync existed.
@@ -140,6 +144,15 @@ mod tests {
         assert_eq!(
             main_action(press(KeyCode::Char('N'))),
             Some(Action::CycleNotes)
+        );
+        // `V` and `v` are different keys: the notes popup and the layout.
+        assert_eq!(
+            main_action(press(KeyCode::Char('V'))),
+            Some(Action::NotesPicker)
+        );
+        assert_eq!(
+            main_action(press(KeyCode::Char('v'))),
+            Some(Action::ToggleLayout)
         );
     }
 

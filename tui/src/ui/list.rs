@@ -22,11 +22,11 @@
 //! **Layout** (`v` toggles, saved in settings): *split* gives Tasks and Events equal halves of
 //! the height (the default); *fit* sizes the Events box to its rows and gives Tasks the rest.
 //!
-//! **Notes** (`N` cycles, saved in settings): *off* shows the selected item's note on one line
-//! above the key hints; *inline* shows a preview in each task row instead, between the title
-//! and the date, when there's room beside the titles; *detail* puts a panel with the selected
-//! item's whole note, date and repeat under the boxes (see `notes.rs`) on terminals 20+ rows
-//! tall.
+//! **Notes** (`N` cycles, `V` opens a popup to pick; saved in settings): *off* shows the
+//! selected item's note on one line above the key hints; *inline* shows a preview in each task
+//! row instead, between the title and the date, when there's room beside the titles; *detail*
+//! puts a panel with the selected item's whole note, date and repeat under the boxes (see
+//! `notes.rs`) on terminals 20+ rows tall.
 //!
 //! **Location**: an item that has one shows it muted after its title, in both boxes and every
 //! notes view: "Doctor appointment · Elm St office". The title gets its space first; the

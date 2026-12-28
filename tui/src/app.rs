@@ -85,7 +85,8 @@ impl LayoutMode {
     }
 }
 
-/// How the main screen shows items' notes. `N` cycles through the three.
+/// How the main screen shows items' notes. `N` cycles through the three, and `V` opens a popup
+/// to pick one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotesView {
     /// One line above the key hints with the selected item's note (the default, and how the
@@ -98,6 +99,10 @@ pub enum NotesView {
 }
 
 impl NotesView {
+    /// Every view, in the order the popup lists them (the same order `N` cycles through).
+    /// `[NotesView; 3]` is an array: a list whose length is fixed and part of its type.
+    pub const ALL: [NotesView; 3] = [NotesView::Off, NotesView::Inline, NotesView::Detail];
+
     /// The text saved in the settings table.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -124,6 +129,26 @@ impl NotesView {
             NotesView::Detail => NotesView::Off,
         }
     }
+
+    /// The view before this one, for moving up in the popup: the opposite of [`Self::next`].
+    pub fn previous(self) -> NotesView {
+        match self {
+            NotesView::Off => NotesView::Detail,
+            NotesView::Inline => NotesView::Off,
+            NotesView::Detail => NotesView::Inline,
+        }
+    }
+
+    /// The status line's message after switching to this view. It says when a view needs more
+    /// room, so choosing it never seems to do nothing. `&'static str`: the texts are part of
+    /// the program itself, so they can be handed out without copying.
+    pub fn status_text(self) -> &'static str {
+        match self {
+            NotesView::Off => "Notes: off (one line for the selected item)",
+            NotesView::Inline => "Notes: inline (best at 100+ columns)",
+            NotesView::Detail => "Notes: detail (shows at 20+ rows)",
+        }
+    }
 }
 
 /// Which popup (if any) is open on top of the screen. Only one at a time.
@@ -140,6 +165,12 @@ pub enum Overlay {
     ThemePicker {
         selected: usize,
         original: usize,
+    },
+    /// Notes view popup (`V`): `selected` is being previewed live; `original` is the saved view,
+    /// which keeps its mark in the list and is restored on `Esc`.
+    NotesPicker {
+        selected: NotesView,
+        original: NotesView,
     },
     /// "Really delete?" for the item with this id/title.
     ConfirmDelete {
@@ -211,7 +242,7 @@ pub struct App {
     pub show_passed: bool,
     /// Split 50/50 or fit-to-content (toggled with `v`, saved in settings).
     pub layout: LayoutMode,
-    /// How notes are shown: off, inline or detail (cycled with `N`, saved in settings).
+    /// How notes are shown: off, inline or detail (`N` cycles, `V` picks; saved in settings).
     pub notes_view: NotesView,
     /// Show the big title banner when the screen has room (toggled with `b`, saved in
     /// settings; on unless switched off).
@@ -439,6 +470,13 @@ impl App {
                 self.theme_picker_key(key, selected, original)?;
                 return Ok(());
             }
+            Overlay::NotesPicker { selected, original } => {
+                // `*` copies the two small values out, which ends the borrow of `self.overlay`
+                // so the method below may change `self`.
+                let (selected, original) = (*selected, *original);
+                self.notes_picker_key(key, selected, original)?;
+                return Ok(());
+            }
             Overlay::ConfirmDelete { id, title } => {
                 let (id, title) = (id.clone(), title.clone());
                 match key.code {
@@ -608,16 +646,13 @@ impl App {
                     LayoutMode::Fit => "Layout: events box fits its content",
                 });
             }
-            Action::CycleNotes => {
-                self.notes_view = self.notes_view.next();
-                self.db
-                    .set_setting(settings_keys::NOTES_VIEW, self.notes_view.as_str())?;
-                // Say when a view needs more room, so the key never seems to do nothing.
-                self.set_status(match self.notes_view {
-                    NotesView::Off => "Notes: off (one line for the selected item)",
-                    NotesView::Inline => "Notes: inline (best at 100+ columns)",
-                    NotesView::Detail => "Notes: detail (shows at 20+ rows)",
-                });
+            Action::CycleNotes => self.save_notes_view(self.notes_view.next())?,
+            Action::NotesPicker => {
+                // Opens on the current view, which is also the one to go back to on `Esc`.
+                self.overlay = Overlay::NotesPicker {
+                    selected: self.notes_view,
+                    original: self.notes_view,
+                };
             }
             Action::TogglePassed => {
                 self.show_passed = !self.show_passed;
@@ -707,6 +742,61 @@ impl App {
             selected: new_selected,
             original,
         };
+        Ok(())
+    }
+
+    /// Keys inside the Notes view popup. Moving the selection previews the view immediately, and
+    /// nothing is saved until `Enter` or one of the letters picks a view.
+    fn notes_picker_key(
+        &mut self,
+        key: KeyEvent,
+        selected: NotesView,
+        original: NotesView,
+    ) -> Result<()> {
+        // First sort the keys into "keep this view", "move there" and "cancel". The `match`
+        // gives back the view to keep, if there is one; the other arms are done and return.
+        let keep = match key.code {
+            KeyCode::Enter => selected,
+            // The first letter of each view picks it in one press.
+            KeyCode::Char('o') => NotesView::Off,
+            KeyCode::Char('i') => NotesView::Inline,
+            KeyCode::Char('d') => NotesView::Detail,
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.preview_notes_view(selected.previous(), original);
+                return Ok(());
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.preview_notes_view(selected.next(), original);
+                return Ok(());
+            }
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('V') => {
+                // Cancel: put the original view back.
+                self.notes_view = original;
+                self.overlay = Overlay::None;
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        // Save before closing: if saving fails, the popup stays open and `Esc` still works.
+        self.save_notes_view(keep)?;
+        self.overlay = Overlay::None;
+        Ok(())
+    }
+
+    /// Shows a view behind the open popup without saving it. `original` is passed along
+    /// unchanged, so `Esc` can still go back to it.
+    fn preview_notes_view(&mut self, selected: NotesView, original: NotesView) {
+        self.notes_view = selected;
+        self.overlay = Overlay::NotesPicker { selected, original };
+    }
+
+    /// Switches to a notes view, saves it and says so in the status line. `N` and the popup both
+    /// end here, so they always do the same thing.
+    fn save_notes_view(&mut self, view: NotesView) -> Result<()> {
+        self.db
+            .set_setting(settings_keys::NOTES_VIEW, view.as_str())?;
+        self.notes_view = view;
+        self.set_status(view.status_text());
         Ok(())
     }
 
@@ -1138,6 +1228,7 @@ mod tests {
         for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
             assert_eq!(NotesView::parse(Some(view.as_str())), view);
             assert_eq!(view.next().next().next(), view, "three presses go around");
+            assert_eq!(view.next().previous(), view, "up undoes down");
         }
     }
 
@@ -1153,6 +1244,110 @@ mod tests {
             let saved = app.db.get_setting(settings_keys::NOTES_VIEW).unwrap();
             assert_eq!(saved.as_deref(), Some(expected.as_str()));
             assert!(status(&app).starts_with(&format!("Notes: {}", expected.as_str())));
+        }
+    }
+
+    /// An app with `view` saved and the Notes view popup open.
+    fn app_with_notes_picker(view: NotesView) -> App {
+        let dec10 = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let (mut app, _) = app_with_advent(true, dec10);
+        app.save_notes_view(view).unwrap();
+        app.handle_key(press(KeyCode::Char('V')));
+        app
+    }
+
+    /// The notes view saved in the app's database, as text.
+    fn saved_notes_view(app: &App) -> String {
+        app.db
+            .get_setting(settings_keys::NOTES_VIEW)
+            .unwrap()
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn capital_v_opens_the_notes_popup_on_the_current_view() {
+        for view in NotesView::ALL {
+            let app = app_with_notes_picker(view);
+            // `matches!` checks the shape of a value; the `if` adds a condition on its parts.
+            assert!(matches!(
+                app.overlay,
+                Overlay::NotesPicker { selected, original } if selected == view && original == view
+            ));
+        }
+    }
+
+    #[test]
+    fn the_notes_popup_does_not_open_on_the_stats_screen() {
+        let dec10 = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let (mut app, _) = app_with_advent(true, dec10);
+        app.handle_key(press(KeyCode::Char('s')));
+        app.handle_key(press(KeyCode::Char('V')));
+        assert!(matches!(app.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn moving_in_the_notes_popup_previews_and_enter_saves() {
+        let mut app = app_with_notes_picker(NotesView::Off);
+        // Down twice, then a third time around to the top, then up around to the bottom.
+        for (key, expected) in [
+            (KeyCode::Down, NotesView::Inline),
+            (KeyCode::Char('j'), NotesView::Detail),
+            (KeyCode::Down, NotesView::Off),
+            (KeyCode::Up, NotesView::Detail),
+            (KeyCode::Char('k'), NotesView::Inline),
+        ] {
+            app.handle_key(press(key));
+            assert_eq!(app.notes_view, expected);
+            assert_eq!(saved_notes_view(&app), "off", "a preview isn't saved");
+        }
+        app.handle_key(press(KeyCode::Enter));
+        assert!(matches!(app.overlay, Overlay::None));
+        assert_eq!(app.notes_view, NotesView::Inline);
+        assert_eq!(saved_notes_view(&app), "inline");
+        assert_eq!(status(&app), NotesView::Inline.status_text());
+    }
+
+    #[test]
+    fn cancelling_the_notes_popup_restores_the_view() {
+        for key in [KeyCode::Esc, KeyCode::Char('q'), KeyCode::Char('V')] {
+            let mut app = app_with_notes_picker(NotesView::Inline);
+            app.handle_key(press(KeyCode::Down));
+            assert_eq!(app.notes_view, NotesView::Detail);
+            app.handle_key(press(key));
+            assert!(matches!(app.overlay, Overlay::None));
+            assert_eq!(app.notes_view, NotesView::Inline);
+            assert_eq!(saved_notes_view(&app), "inline");
+            assert_eq!(status(&app), "", "cancelling says nothing");
+        }
+    }
+
+    #[test]
+    fn letters_in_the_notes_popup_pick_a_view_at_once() {
+        for (letter, expected) in [
+            ('o', NotesView::Off),
+            ('i', NotesView::Inline),
+            ('d', NotesView::Detail),
+        ] {
+            // Whatever the view was before.
+            for before in NotesView::ALL {
+                let mut app = app_with_notes_picker(before);
+                app.handle_key(press(KeyCode::Char(letter)));
+                assert!(matches!(app.overlay, Overlay::None));
+                assert_eq!(app.notes_view, expected);
+                assert_eq!(saved_notes_view(&app), expected.as_str());
+                assert_eq!(status(&app), expected.status_text());
+            }
+        }
+    }
+
+    #[test]
+    fn other_keys_do_nothing_in_the_notes_popup() {
+        let mut app = app_with_notes_picker(NotesView::Off);
+        // `N` cycles only while the popup is closed; `x` must not reach the list behind it.
+        for key in ['N', 'x'] {
+            app.handle_key(press(KeyCode::Char(key)));
+            assert!(matches!(app.overlay, Overlay::NotesPicker { .. }));
+            assert_eq!(app.notes_view, NotesView::Off);
         }
     }
 

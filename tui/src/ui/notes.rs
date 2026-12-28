@@ -1,5 +1,5 @@
 //! The notes detail panel: the selected item's whole note, with its date and repeat, in a box
-//! between the lists and the key hints. `N` switches to it (see `NotesView` in `app.rs`).
+//! between the lists and the key hints. `N` or `V` switches to it (see `NotesView` in `app.rs`).
 //!
 //! ```text
 //! ╭ Book a cabin for the lake trip ──────────────────────────────╮

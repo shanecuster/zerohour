@@ -1116,3 +1116,36 @@ there for reference is still grey, so the lists stay calm.
 - **Title:** Check the colors of the popups and lists
   **Command:** `cargo test -p zerohour color`
   **When:** after changing which theme slot something uses.
+
+## Choosing the notes view from a popup (done 2026-12-28)
+
+### What changed, in plain words
+
+`V` opens a small "Notes view" popup with the three views: off, inline and detail. It works like the theme
+picker: moving shows the view behind the popup right away, `Enter` keeps it and `Esc` puts the old one
+back. `o`, `i` and `d` pick a view in one press. `N` still steps to the next view.
+
+| File | What it does |
+|---|---|
+| `tui/src/app.rs` | `Overlay::NotesPicker`, its keys (`notes_picker_key`), and `save_notes_view`, which `N` and the popup share. |
+| `tui/src/input.rs` | The key `V`. |
+| `tui/src/ui/settings.rs` | `draw_notes_picker` draws the popup. |
+
+### Rules worth knowing
+
+- **Two marks:** `(x)` is the saved view and `›` is the one you're previewing. They're on different rows
+  while you look around.
+- **Only `Enter`, `o`, `i` and `d` save.** The setting is still `notes_view` with `off`, `inline` or
+  `detail`, so there's no database or sync change.
+- **`N` does nothing while the popup is open**, and `V` closes it again without saving.
+- **Keyboard only,** like every popup except the calendar, so the terminal can still select text.
+
+### Save to your personal notes
+
+- **Title:** Pick a notes view directly
+  **Command:** `V`, then `o` (off), `i` (inline) or `d` (detail)
+  **When:** you know which view you want and don't want to cycle with `N`.
+
+- **Title:** Run only the notes popup tests
+  **Command:** `cargo test -p zerohour notes_popup`
+  **When:** after changing the popup's keys or its look.

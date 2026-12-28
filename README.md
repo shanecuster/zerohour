@@ -20,7 +20,7 @@ Add Christmas once and it counts down every year: after the date passes, it roll
 - **Due times.** Give a task a time ("2pm") and it shows "today 2:00 PM · in 3h", then "today 2:00 PM" once that time comes. It's only overdue when the day is over. 12- or 24-hour clock.
 - **Calendar picker** for dates and end dates (Ctrl+D or F2), with the keyboard or a mouse click. Typing dates still works.
 - **Locations.** An optional address or office name on any task or event, shown after the title and in reminders, so three doctor appointments don't look the same.
-- **Priorities and notes** on every item. `N` chooses how notes show: one line for the selected item, a preview in each task row, or a panel with the whole note.
+- **Priorities and notes** on every item. `N` or `V` chooses how notes show: one line for the selected item, a preview in each task row, or a panel with the whole note.
 - **Statistics.** Completions per week, streaks, overdue count, and more, with a bar chart.
 - **Themes.** Everforest, Dracula, Gruvbox, Catppuccin, Nord, Solarized, Tokyo Night, with a live-preview picker.
 - **Nerd Font icons** with Unicode and ASCII fallbacks.
@@ -104,7 +104,8 @@ Press `?` inside the app for the full list of keybindings. The basics:
 | `g` / `G` | Jump to top / bottom |
 | `p` | Show or hide passed events |
 | `v` | Layout: split 50/50, or Events fit their content |
-| `N` | Notes: off (one line for the selected item), inline (a preview in each task row, when there's room beside the titles), or detail (a panel with the selected item's note, date and repeat, on terminals 20+ rows tall). On terminals 100+ columns wide, inline and detail put both lists in shared columns (see below) |
+| `N` | Next notes view: off (one line for the selected item), inline (a preview in each task row, when there's room beside the titles), or detail (a panel with the selected item's note, date and repeat, on terminals 20+ rows tall). On terminals 100+ columns wide, inline and detail put both lists in shared columns (see below) |
+| `V` | Choose the notes view from a list, with a live preview: `↑` `↓` preview, `Enter` keeps, `Esc` goes back; `o`, `i` or `d` picks off, inline or detail at once |
 | `T` | Times: 12-hour or 24-hour |
 | `b` | Title banner on or off (shows on terminals 30+ rows tall, not in narrow mode) |
 | `Tab` / `s` | Switch to the stats screen |
@@ -133,7 +134,7 @@ A mouse click on a day picks it, and the scroll wheel changes the month.
 
 ### Columns on wide terminals
 
-From 100 columns, the inline and detail notes views (`N`) line up Tasks and Events in the same columns:
+From 100 columns, the inline and detail notes views (`N` or `V`) line up Tasks and Events in the same columns:
 title, location, time, notes. Events show their notes too. From 140 columns there's also a date column.
 
 - Notes run to the edge of the window and keep at least 15 columns. When space is short the location

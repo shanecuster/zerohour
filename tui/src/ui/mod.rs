@@ -79,6 +79,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Overlay::ThemePicker { selected, .. } => {
             settings::draw_theme_picker(frame, theme, *selected, app.icon_mode);
         }
+        Overlay::NotesPicker { selected, original } => {
+            settings::draw_notes_picker(frame, theme, *selected, *original);
+        }
         Overlay::ConfirmDelete { title, .. } => settings::draw_confirm_delete(frame, theme, title),
         Overlay::IconCheck => settings::draw_icon_check(frame, theme),
         Overlay::Reminders(form) => {
