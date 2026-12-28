@@ -1609,6 +1609,37 @@ mod notes_tests {
     }
 
     #[test]
+    fn the_panel_has_the_selected_items_color() {
+        for (mut app, context) in in_every_theme(NotesView::Detail) {
+            let theme = app.theme;
+            // The panel drawn by itself, so its corner is the only one on the screen.
+            let in_panel = |app: &App, text: &str| {
+                text_color(80, notes::HEIGHT, text, |frame| {
+                    notes::draw(frame, frame.area(), app);
+                })
+            };
+            // The first item is a task, and the one after the three tasks an event.
+            for (selected, expected) in [(0, theme.task), (3, theme.event)] {
+                app.selected = selected;
+                assert_eq!(in_panel(&app, "╭"), color(expected), "{context}");
+                // The label has the color locations have in the lists, for both kinds.
+                let label = in_panel(&app, "Location:");
+                assert_eq!(label, color(theme.task), "{context}");
+            }
+            // The date stays quiet.
+            assert_eq!(
+                in_panel(&app, "Wed Oct 28"),
+                color(theme.muted),
+                "{context}"
+            );
+            // Nothing selected: an ordinary frame.
+            app.tasks.clear();
+            app.events.clear();
+            assert_eq!(in_panel(&app, "╭"), color(theme.border), "{context}");
+        }
+    }
+
+    #[test]
     fn inline_previews_outside_the_grid_stay_muted() {
         for theme in zerohour_core::theme::THEMES {
             // Without locations, which would take the previews' room at this width.
