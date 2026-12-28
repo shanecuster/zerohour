@@ -1063,3 +1063,26 @@ No database or sync change, so nothing has to be updated or backed up for this.
 - **Title:** Run only the icon tests
   **Command:** `cargo test -p zerohour-core icons`
   **When:** after adding or changing an icon in `core/src/icons.rs`.
+
+## Colored locations and notes (done 2026-12-27)
+
+### What changed, in plain words
+
+In the shared columns (inline and detail views, 100+ columns) almost everything but the title was grey.
+Now the location has the color of the Tasks box and the note is green. Dates and repeat labels are still
+grey. The off view, the detail panel and everything under 100 columns look the same as before.
+
+### Rules worth knowing
+
+- **The colors are theme slots:** `task` for the location and `ok` for the note (`Grid::row` in
+  `tui/src/ui/grid.rs`). All seven themes work without their own settings.
+- **Why not the color of the key letters:** that's `accent`, which is green only in Everforest. In
+  Solarized it's hard to read as text, and in Nord it's close to the grey.
+- **A new theme** needs `task` and `ok` colors with a contrast of at least 4.5 on its background. A test
+  in `core/src/theme.rs` checks it.
+
+### Save to your personal notes
+
+- **Title:** Check that every theme's colors are readable
+  **Command:** `cargo test -p zerohour-core theme`
+  **When:** after adding a theme or changing a color in `core/src/theme.rs`.

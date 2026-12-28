@@ -140,7 +140,9 @@ title, location, time, notes. Events show their notes too. From 140 columns ther
   shrinks first, then the title. Titles are only cut (at 40 columns or more, in all but the tightest
   windows) when the notes would otherwise get under 30.
 - The priority is shown by its icon only, and an event's repeat follows its title ("Christmas ↻ yearly").
-- The off view, and every view under 100 columns, keep the location behind the title.
+- Locations have the color of the Tasks box and notes are green, in the colors of your theme. Dates
+  stay grey.
+- The off view, and every view under 100 columns, keep the location behind the title, in grey.
 
 ### Locations
 

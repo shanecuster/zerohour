@@ -15,6 +15,11 @@
 //!
 //! All items are measured, not just the rows on screen, so nothing moves while you scroll.
 //!
+//! The location and the note have a color of their own, so a row doesn't read as one long grey
+//! line: the Tasks color (`task`), a blue or teal, for the location, and `ok`, a green, for the
+//! note. The date and the repeat label stay muted. (`accent` is only green in some themes, and
+//! in others hard to read as text.)
+//!
 //! The blank gap between the columns grows with the terminal (see [`preferred_gap`]).
 //!
 //! **When there isn't room for everything**, the gap goes back to its minimum first (see
@@ -221,7 +226,9 @@ impl Grid {
         ];
         if self.location > 0 {
             let location = truncate(&item.location, self.location);
-            cells.push(Cell::from(Span::styled(location, muted)));
+            // The same color in both boxes: it says "this is a place", not "this is a task".
+            let place = Style::new().fg(color(theme.task));
+            cells.push(Cell::from(Span::styled(location, place)));
         }
         if self.date > 0 {
             cells.push(Cell::from(Span::styled(item.date, muted)));
@@ -229,7 +236,10 @@ impl Grid {
         cells.push(Cell::from(item.time));
         // An item without a note gets an empty cell.
         let note = truncate(&item.note.unwrap_or_default(), self.notes);
-        cells.push(Cell::from(Span::styled(note, muted)));
+        cells.push(Cell::from(Span::styled(
+            note,
+            Style::new().fg(color(theme.ok)),
+        )));
         Row::new(cells)
     }
 }

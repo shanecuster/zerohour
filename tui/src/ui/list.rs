@@ -1514,6 +1514,109 @@ mod notes_tests {
         }
     }
 
+    /// The color `text` is drawn in, checked over its whole length. `text` has to be on the
+    /// screen; if it's there more than once, the first place counts.
+    fn color_of(app: &mut App, width: u16, text: &str) -> Color {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw(frame, area, app);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..24 {
+            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            if row.contains(text) {
+                let start = u16::try_from(column(&row, text)).unwrap();
+                let end = start + u16::try_from(text.chars().count()).unwrap();
+                let first = buffer[(start, y)].fg;
+                assert!(
+                    (start..end).all(|x| buffer[(x, y)].fg == first),
+                    "{text:?} has more than one color"
+                );
+                return first;
+            }
+        }
+        panic!("{text:?} is not on the screen at {width} columns");
+    }
+
+    /// The app of [`app_with_locations`] in every theme, one after the other, with a name to
+    /// show when a test fails.
+    fn in_every_theme(view: NotesView) -> impl Iterator<Item = (App, String)> {
+        zerohour_core::theme::THEMES.iter().map(move |theme| {
+            let mut app = app_with_locations(view);
+            app.theme = theme;
+            (app, format!("{} {view:?}", theme.name))
+        })
+    }
+
+    #[test]
+    fn grid_locations_have_the_tasks_color_and_dates_and_repeats_stay_muted() {
+        use zerohour_core::model::RepeatRule;
+        for (mut app, context) in GRID_VIEWS.into_iter().flat_map(in_every_theme) {
+            app.events[0].item.repeat = RepeatRule::Yearly;
+            let (place, muted) = (color(app.theme.task), color(app.theme.muted));
+            for width in GRID_WIDTHS {
+                // A task's location and an event's: one color for both.
+                for text in ["Elm St", "Main ho"] {
+                    assert_eq!(color_of(&mut app, width, text), place, "{context}: {text}");
+                }
+                assert_eq!(color_of(&mut app, width, "↻ yearly"), muted, "{context}");
+                if width >= 140 {
+                    assert_eq!(color_of(&mut app, width, "Wed Oct 28"), muted, "{context}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn grid_notes_are_green_and_the_panel_keeps_normal_text() {
+        for (mut app, context) in GRID_VIEWS.into_iter().flat_map(in_every_theme) {
+            let (note, text) = (color(app.theme.ok), color(app.theme.fg));
+            for width in GRID_WIDTHS {
+                // A task's note and an event's.
+                for start in ["Ask for", "Locker", "Pack"] {
+                    assert_eq!(color_of(&mut app, width, start), note, "{context}: {start}");
+                }
+            }
+            if app.notes_view == NotesView::Detail {
+                // The end of the long note is only in the panel: the column cuts it before that.
+                let whole = color_of(&mut app, 120, "separately at the desk");
+                assert_eq!(whole, text, "{context}: the panel");
+            }
+        }
+    }
+
+    #[test]
+    fn inline_previews_outside_the_grid_stay_muted() {
+        for theme in zerohour_core::theme::THEMES {
+            // Without locations, which would take the previews' room at this width.
+            let mut app = app_with_notes(NotesView::Inline);
+            app.theme = theme;
+            let found = color_of(&mut app, 99, "Locker 12");
+            assert_eq!(found, color(theme.muted), "{}", theme.name);
+        }
+    }
+
+    #[test]
+    fn outside_the_grid_the_location_stays_muted() {
+        // The off view at any width, and the other views where they're too narrow for the grid.
+        for (view, widths) in [
+            (NotesView::Off, &[80, 99, 100, 200][..]),
+            (NotesView::Inline, &[80, 99][..]),
+            (NotesView::Detail, &[80, 99][..]),
+        ] {
+            for (mut app, context) in in_every_theme(view) {
+                let muted = color(app.theme.muted);
+                for &width in widths {
+                    let found = color_of(&mut app, width, "· Elm St");
+                    assert_eq!(found, muted, "{context} at {width}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_grid_starts_at_its_minimum_width_and_never_in_the_off_view() {
         for view in GRID_VIEWS {

@@ -9,6 +9,12 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 - For the Android app, in core only: icons for a location, a note and "more details", and the
   `note_line` setting's name. Nothing changes in the terminal app, the database or sync.
 
+### Changed
+
+- **Colored columns**: in the shared columns (inline and detail notes views, 100+ columns), locations
+  have the Tasks color and notes are green instead of grey, in every theme. Dates and repeat labels stay
+  grey, and so do the off view and the layouts under 100 columns.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
