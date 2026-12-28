@@ -96,6 +96,12 @@ pub enum Icon {
     DailyReminder,
     /// An event whose daily reminders were stopped for the current range.
     RemindersStopped,
+    /// In front of an item's location, where it has a line of its own (the Android lists).
+    Location,
+    /// In front of an item's note, where it has a line of its own (the Android lists).
+    Note,
+    /// "There's more to read": opens an item's full location and note (the Android lists).
+    Details,
 }
 
 impl Icon {
@@ -127,6 +133,12 @@ impl Icon {
             // sit in stays one cell wide in every mode.
             Icon::DailyReminder => ("\u{f0f3}", "♪", "*"), // nf-fa-bell
             Icon::RemindersStopped => ("\u{f1f6}", "⊘", "x"), // nf-fa-bell_slash
+            // These three are one character even in ASCII too: the first two stand in front of
+            // text that wraps, and the third takes its room from the title. The Unicode ones
+            // are symbols JetBrains Mono has, because the Android app brings only that font.
+            Icon::Location => ("\u{f041}", "⌂", "@"), // nf-fa-map_marker
+            Icon::Note => ("\u{f24a}", "¶", "="),     // nf-fa-sticky_note_o
+            Icon::Details => ("\u{f05a}", "▸", ">"),  // nf-fa-info_circle
         }
     }
 
@@ -156,7 +168,7 @@ pub fn priority_icon(priority: crate::model::Priority) -> Icon {
 mod tests {
     use super::*;
 
-    const ALL_ICONS: [Icon; 17] = [
+    const ALL_ICONS: [Icon; 20] = [
         Icon::Task,
         Icon::Done,
         Icon::Event,
@@ -174,6 +186,9 @@ mod tests {
         Icon::Reminder,
         Icon::DailyReminder,
         Icon::RemindersStopped,
+        Icon::Location,
+        Icon::Note,
+        Icon::Details,
     ];
 
     #[test]
@@ -201,6 +216,24 @@ mod tests {
                 Icon::DailyReminder.get(mode),
                 Icon::RemindersStopped.get(mode)
             );
+        }
+    }
+
+    #[test]
+    fn location_note_and_details_are_one_ascii_cell_and_like_no_other_icon() {
+        for icon in [Icon::Location, Icon::Note, Icon::Details] {
+            assert_eq!(icon.get(IconMode::Ascii).len(), 1, "{icon:?}");
+            // They sit close to the other icons of the same item, so in no mode may one of
+            // them be mistaken for another icon.
+            for other in ALL_ICONS.into_iter().filter(|other| *other != icon) {
+                for mode in IconMode::ALL {
+                    assert_ne!(
+                        icon.get(mode),
+                        other.get(mode),
+                        "{icon:?} and {other:?} in {mode:?} mode"
+                    );
+                }
+            }
         }
     }
 
