@@ -1086,3 +1086,33 @@ grey. The off view, the detail panel and everything under 100 columns look the s
 - **Title:** Check that every theme's colors are readable
   **Command:** `cargo test -p zerohour-core theme`
   **When:** after adding a theme or changing a color in `core/src/theme.rs`.
+
+## Less grey in the rest of the app (done 2026-12-27)
+
+### What changed, in plain words
+
+After the locations and notes, the other grey texts that tell you something have a color too. What's only
+there for reference is still grey, so the lists stay calm.
+
+| What | Color (theme slot) | Where in the code |
+|---|---|---|
+| "due in 4d" | `task` | `due_label` in `core/src/view.rs` |
+| Count in a box title | the box's color | `section_block` in `tui/src/ui/list.rs` |
+| "↻ yearly" on an event, the line under the banner | `event` | `grid.rs`, `list.rs`, `banner.rs` |
+| Detail panel border | `task` or `event`, by the selected item | `tui/src/ui/notes.rs` |
+| Labels in dialogs and popups | the dialog's color, or `task` | `add.rs`, `reminders.rs`, `sync_settings.rs` |
+| Keys in popup hints | `accent` | `key_hint_lines` in `tui/src/ui/mod.rs` |
+| Stats card titles | the color of the card's number | `tui/src/ui/stats.rs` |
+
+### Rules worth knowing
+
+- **"due in 4d" isn't normal text (`fg`)** because Everforest's normal text is close to the yellow of today
+  and tomorrow. A test checks that `task` stays clear of the yellow and the red in every theme.
+- **The due color is in core,** so the Android app gets it when its core pin moves.
+- **Key hints** go through `key_hint_lines`. It expects " · " between hints and one word for the key.
+
+### Save to your personal notes
+
+- **Title:** Check the colors of the popups and lists
+  **Command:** `cargo test -p zerohour color`
+  **When:** after changing which theme slot something uses.

@@ -56,7 +56,7 @@ fn draw_cards(frame: &mut Frame, area: Rect, app: &App, narrow: bool) {
     } else {
         theme.ok
     };
-    // (title, big number, small text under it, color of the number)
+    // (title, big number, small text under it, color of the title and the number)
     let cards: [(&str, String, String, Rgb); 4] = [
         (
             "Completed",
@@ -103,7 +103,8 @@ fn draw_cards(frame: &mut Frame, area: Rect, app: &App, narrow: bool) {
             .border_style(Style::new().fg(color(theme.border)))
             .title(Span::styled(
                 format!(" {title} "),
-                Style::new().fg(color(theme.muted)),
+                // Not bold, so the number below stays the first thing you see.
+                Style::new().fg(color(slot)),
             ));
         let lines = vec![
             Line::from(Span::styled(
@@ -240,5 +241,54 @@ fn plural(n: u32, word: &str) -> String {
         word.to_string()
     } else {
         format!("{word}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::test_support::text_color;
+    use zerohour_core::db::{Db, settings_keys};
+    use zerohour_core::theme::THEMES;
+
+    #[test]
+    fn card_titles_have_the_color_of_their_number_and_details_stay_quiet() {
+        // An empty database: nothing is overdue, so that card is green too.
+        let db = Db::open_in_memory().unwrap();
+        db.set_setting(settings_keys::ICON_MODE, "unicode").unwrap();
+        let mut app = App::new(db, false, None).unwrap();
+        for theme in THEMES {
+            app.theme = theme;
+            let shown = |app: &mut App, text: &str| {
+                text_color(120, 40, text, |frame| {
+                    let area = frame.area();
+                    draw(frame, area, app);
+                })
+            };
+            for (title, slot) in [
+                ("Completed", theme.accent),
+                ("Streak", theme.ok),
+                ("Overdue", theme.ok),
+                ("On time", theme.task),
+            ] {
+                assert_eq!(
+                    shown(&mut app, title),
+                    color(slot),
+                    "{}: {title}",
+                    theme.name
+                );
+            }
+            // One overdue task turns the whole card's color to the danger red.
+            app.stats.overdue_count = 1;
+            assert_eq!(
+                shown(&mut app, "Overdue"),
+                color(theme.danger),
+                "{}",
+                theme.name
+            );
+            app.stats.overdue_count = 0;
+            let details = shown(&mut app, "open tasks past due");
+            assert_eq!(details, color(theme.muted), "{}", theme.name);
+        }
     }
 }
