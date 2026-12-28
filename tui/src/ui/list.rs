@@ -1571,6 +1571,35 @@ mod notes_tests {
     }
 
     #[test]
+    fn grid_notes_are_green_and_the_panel_keeps_normal_text() {
+        for (mut app, context) in GRID_VIEWS.into_iter().flat_map(in_every_theme) {
+            let (note, text) = (color(app.theme.ok), color(app.theme.fg));
+            for width in GRID_WIDTHS {
+                // A task's note and an event's.
+                for start in ["Ask for", "Locker", "Pack"] {
+                    assert_eq!(color_of(&mut app, width, start), note, "{context}: {start}");
+                }
+            }
+            if app.notes_view == NotesView::Detail {
+                // The end of the long note is only in the panel: the column cuts it before that.
+                let whole = color_of(&mut app, 120, "separately at the desk");
+                assert_eq!(whole, text, "{context}: the panel");
+            }
+        }
+    }
+
+    #[test]
+    fn inline_previews_outside_the_grid_stay_muted() {
+        for theme in zerohour_core::theme::THEMES {
+            // Without locations, which would take the previews' room at this width.
+            let mut app = app_with_notes(NotesView::Inline);
+            app.theme = theme;
+            let found = color_of(&mut app, 99, "Locker 12");
+            assert_eq!(found, color(theme.muted), "{}", theme.name);
+        }
+    }
+
+    #[test]
     fn outside_the_grid_the_location_stays_muted() {
         // The off view at any width, and the other views where they're too narrow for the grid.
         for (view, widths) in [
