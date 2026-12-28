@@ -4,6 +4,11 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added
+
+- For the Android app, in core only: icons for a location, a note and "more details", and the
+  `note_line` setting's name. Nothing changes in the terminal app, the database or sync.
+
 ## [0.2.0] - 2026-12-27
 
 ### Added
