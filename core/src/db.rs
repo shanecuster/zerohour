@@ -213,6 +213,10 @@ pub mod settings_keys {
     /// How the main screen shows notes: "off" (default: one line for the selected item),
     /// "inline" (a preview in each task row) or "detail" (a panel for the selected item).
     pub const NOTES_VIEW: &str = "notes_view";
+    /// Whether the Android lists show an item's note under its title: "on" (default) or "off".
+    /// Not the same as [`NOTES_VIEW`], which is the terminal app's: that one has three choices
+    /// and starts off. Like every setting it stays on this device (settings never sync).
+    pub const NOTE_LINE: &str = "note_line";
     /// Reminders master switch: "on" or "off" (default). See `reminders.rs`.
     pub const REMINDERS_ENABLED: &str = "reminders.enabled";
     /// Minutes before a timed task's due time for an extra, earlier reminder: "0" (default,

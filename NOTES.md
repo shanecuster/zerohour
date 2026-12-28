@@ -1042,3 +1042,24 @@ view, and everything under 100 columns, didn't change.
 - **Title:** Run only the column grid tests
   **Command:** `cargo test -p zerohour grid`
   **When:** after changing `grid.rs` or the main screen's layout.
+
+## Icons and a setting for the Android lists (done 2026-12-27)
+
+### What changed, in plain words
+
+The Android app will show each item's note under its title, like it does with the location, and open a
+box with the full texts. It takes its icons and setting names from core, so those come first. The
+terminal app looks and works exactly as before.
+
+| File | What it does |
+|---|---|
+| `core/src/icons.rs` | New icons: `Location` (map pin, `⌂`, `@`), `Note` (sticky note, `¶`, `=`) and `Details` (info circle, `▸`, `>`). |
+| `core/src/db.rs` | New setting key `NOTE_LINE` (`note_line`): "on" by default. The terminal app doesn't read it; its own notes setting is still `notes_view`. |
+
+No database or sync change, so nothing has to be updated or backed up for this.
+
+### Save to your personal notes
+
+- **Title:** Run only the icon tests
+  **Command:** `cargo test -p zerohour-core icons`
+  **When:** after adding or changing an icon in `core/src/icons.rs`.
