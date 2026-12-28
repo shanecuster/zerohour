@@ -70,12 +70,14 @@ pub struct Theme {
     pub banner_end: Rgb,
     /// Background of the selected row.
     pub selection: Rgb,
-    /// The Tasks section color. Must differ clearly from `event`.
+    /// The Tasks section color, also used for the locations in the lists' columns, so it has to be
+    /// readable as text (contrast 4.5 or more on `bg`). Must differ clearly from `event`.
     pub task: Rgb,
     /// The Events section color. Must differ clearly from `task` and from `danger` (overdue
     /// and high priority), so a red-ish Events color is never mistaken for a warning.
     pub event: Rgb,
-    /// Good things: done, on time, streaks.
+    /// Good things: done, on time, streaks. A green, also used for the notes in the lists'
+    /// columns, so it has to be readable as text (contrast 4.5 or more on `bg`).
     pub ok: Rgb,
     /// Attention: due soon, medium priority.
     pub warn: Rgb,
