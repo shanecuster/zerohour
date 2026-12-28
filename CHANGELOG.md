@@ -6,6 +6,10 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **Notes view popup**: `V` lists the three notes views (off, inline, detail) with the saved one marked
+  `(x)`. Moving previews the view behind the popup, `Enter` keeps it and `Esc` goes back to the old one;
+  `o`, `i` and `d` pick a view in one press. `N` still cycles through them, and the saved setting
+  (`notes_view`) is the same as before.
 - For the Android app, in core only: icons for a location, a note and "more details", and the
   `note_line` setting's name. Nothing changes in the terminal app, the database or sync.
 
