@@ -11,7 +11,9 @@ use ratatui::widgets::{Clear, Paragraph};
 use zerohour_core::icons::{Icon, IconMode};
 use zerohour_core::theme::{THEMES, Theme};
 
-use super::{centered, color, popup_block, popup_height, popup_text_width, wrapped_lines};
+use super::{
+    centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, wrapped_lines,
+};
 
 /// The theme list with color swatches. `selected` is the row being previewed.
 pub fn draw_theme_picker(frame: &mut Frame, theme: &Theme, selected: usize, icons: IconMode) {
@@ -46,10 +48,12 @@ pub fn draw_theme_picker(frame: &mut Frame, theme: &Theme, selected: usize, icon
     }
     lines.push(Line::default());
     let muted = Style::new().fg(color(theme.muted));
-    lines.push(Line::from(Span::styled(
+    lines.extend(key_hint_lines(
         "↑↓ preview · Enter keep · Esc cancel",
-        muted,
-    )));
+        popup_text_width(area.width),
+        0,
+        theme,
+    ));
     lines.push(Line::from(vec![
         Span::styled("i ", Style::new().fg(color(theme.accent))),
         Span::styled(format!("icons: {}", icons.as_str()), muted),

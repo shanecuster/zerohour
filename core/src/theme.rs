@@ -70,8 +70,9 @@ pub struct Theme {
     pub banner_end: Rgb,
     /// Background of the selected row.
     pub selection: Rgb,
-    /// The Tasks section color, also used for the locations in the lists' columns, so it has to be
-    /// readable as text (contrast 4.5 or more on `bg`). Must differ clearly from `event`.
+    /// The Tasks section color, also used for due texts after tomorrow and for the locations in
+    /// the lists' columns, so it has to be readable as text (contrast 4.5 or more on `bg`). Must
+    /// differ clearly from `event`, and from `warn` and `danger` (due soon and overdue).
     pub task: Rgb,
     /// The Events section color. Must differ clearly from `task` and from `danger` (overdue
     /// and high priority), so a red-ish Events color is never mistaken for a warning.
@@ -420,6 +421,21 @@ mod tests {
                 "{}: event and danger colors are too similar",
                 t.name
             );
+        }
+    }
+
+    #[test]
+    fn far_off_due_texts_never_look_due_soon_or_overdue() {
+        // The due column uses task after tomorrow, warn today and tomorrow, and danger when
+        // overdue. Which of the three it is has to be clear without reading the words.
+        for t in THEMES {
+            for (name, other) in [("warn", t.warn), ("danger", t.danger)] {
+                assert!(
+                    distance(t.task, other) > 100,
+                    "{}: task and {name} colors are too similar",
+                    t.name
+                );
+            }
         }
     }
 

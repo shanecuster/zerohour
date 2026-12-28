@@ -21,8 +21,8 @@ use zerohour_core::sync::SyncSettings;
 use zerohour_core::theme::Theme;
 
 use super::{
-    centered, color, popup_block, popup_height, popup_text_width, tail_fit, wrap_text,
-    wrapped_lines,
+    centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, tail_fit,
+    wrap_text, wrapped_lines,
 };
 use crate::sync::{SyncState, SyncUi};
 
@@ -243,7 +243,8 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
     let accent = Style::new()
         .fg(color(theme.accent))
         .add_modifier(Modifier::BOLD);
-    let muted = Style::new().fg(color(theme.muted));
+    let label = Style::new().fg(color(theme.task));
+    let text_style = Style::new().fg(color(theme.fg));
     let warn = Style::new().fg(color(theme.warn));
 
     let mut lines: Vec<Line> = Vec::new();
@@ -266,7 +267,7 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
             ]));
             continue;
         }
-        let label_style = if focused { accent } else { muted };
+        let label_style = if focused { accent } else { label };
         let value = input_value(form, sync, *row, focused, value_width);
         // A value that's too wide (e.g. the on/off explanation on a narrow screen) wraps
         // under the value column; typed text is already cut to fit by `input_value`.
@@ -300,7 +301,7 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
         &format!("  Password storage: {storage}"),
         text_width,
         4,
-        muted,
+        text_style,
     ));
     lines.extend(wrapped_lines(
         &format!(
@@ -310,7 +311,7 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
         ),
         text_width,
         4,
-        muted,
+        text_style,
     ));
     if form.settings().is_plain_http() {
         lines.extend(wrapped_lines(
@@ -361,11 +362,11 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
         2,
         Style::new().fg(color(slot)),
     ));
-    lines.extend(wrapped_lines(
+    lines.extend(key_hint_lines(
         "  ↑↓ move · Space on/off · Enter select · Esc close",
         text_width,
         2,
-        muted,
+        theme,
     ));
 
     let area = centered(frame.area(), width, popup_height(lines.len()));
@@ -565,6 +566,31 @@ mod tests {
                 assert!(screen.contains("unencrypted"), "http:// warning shown");
                 assert!(screen.contains("Reset sync state"));
             }
+        }
+    }
+
+    #[test]
+    fn labels_keys_and_the_status_are_not_grey() {
+        use crate::ui::test_support::text_color;
+        use zerohour_core::db::Db;
+        use zerohour_core::theme::THEMES;
+
+        let db = Db::open_in_memory().unwrap();
+        let sync = SyncUi::new(&db, Some("unused.db".into())).unwrap();
+        let form = filled();
+        for theme in THEMES {
+            let shown = |text: &str| {
+                text_color(80, 50, text, |frame| {
+                    draw(frame, &form, &sync, theme, IconMode::Unicode);
+                })
+            };
+            // The first row is focused, so "Server URL" is an ordinary label.
+            assert_eq!(shown("Server URL"), color(theme.task), "{}", theme.name);
+            for text in ["Password storage:", "Status:"] {
+                assert_eq!(shown(text), color(theme.fg), "{}: {text}", theme.name);
+            }
+            assert_eq!(shown("Esc"), color(theme.accent), "{}", theme.name);
+            assert_eq!(shown("close"), color(theme.muted), "{}", theme.name);
         }
     }
 

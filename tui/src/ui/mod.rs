@@ -331,6 +331,48 @@ pub fn wrapped_lines(text: &str, width: usize, indent: usize, style: Style) -> V
         .collect()
 }
 
+/// The key hints at the bottom of a popup ("Enter save · Esc cancel"), wrapped onto more lines
+/// if they're too wide: the keys in the accent color, the words muted, like the hint line at
+/// the bottom of the main screen.
+///
+/// `text` has to have that shape: hints separated by " · ", each starting with its key as one
+/// word ("Ctrl+D/F2 calendar"). `width` and `indent` mean the same as for [`wrap_text`].
+pub fn key_hint_lines(
+    text: &str,
+    width: usize,
+    indent: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let key_style = Style::new()
+        .fg(color(theme.accent))
+        .add_modifier(Modifier::BOLD);
+    let muted = Style::new().fg(color(theme.muted));
+    // Is the next word a key? True at the start and after every "·". It's declared outside the
+    // closure, so it's remembered from line to line: a hint can wrap in the middle, and then
+    // the next line starts with an ordinary word.
+    let mut key_next = true;
+    wrap_text(text, width, indent)
+        .into_iter()
+        .map(|line| {
+            let mut spans = Vec::new();
+            // `split_inclusive` cuts after every blank and keeps the blank, so the pieces put
+            // together are exactly the line again. The indent gives pieces of only a blank.
+            for piece in line.split_inclusive(' ') {
+                let word = piece.trim();
+                let is_key = key_next && !word.is_empty();
+                spans.push(Span::styled(
+                    piece.to_string(),
+                    if is_key { key_style } else { muted },
+                ));
+                if !word.is_empty() {
+                    key_next = word == "·";
+                }
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
 /// Inner text width of a popup that is `width` columns wide: minus the two borders and the
 /// one column of padding on each side that [`popup_block`] adds.
 pub fn popup_text_width(width: u16) -> usize {
@@ -353,6 +395,7 @@ pub(crate) mod test_support {
     use ratatui::Frame;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
 
     /// The terminal widths every popup is checked at.
     pub const WIDTHS: [u16; 3] = [60, 80, 120];
@@ -370,6 +413,33 @@ pub(crate) mod test_support {
             rows.push(row);
         }
         normalize(&rows.join(" "))
+    }
+
+    /// Renders `draw` on a `width` × `height` terminal and returns the color `text` is drawn in.
+    ///
+    /// Fails the test if `text` isn't on one row of the screen, or has more than one color. If
+    /// it's there more than once, the first place counts (top to bottom, left to right).
+    pub fn text_color(width: u16, height: u16, text: &str, draw: impl FnOnce(&mut Frame)) -> Color {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(draw).unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..height {
+            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            if let Some(start) = row.find(text) {
+                // `find` counts bytes. Every character here is one column wide, so the number
+                // of characters before the text is its column.
+                let column = row[..start].chars().count();
+                let colors: Vec<Color> = (column..column + text.chars().count())
+                    .map(|x| buffer[(u16::try_from(x).unwrap(), y)].fg)
+                    .collect();
+                assert!(
+                    colors.iter().all(|c| *c == colors[0]),
+                    "{text:?} has more than one color"
+                );
+                return colors[0];
+            }
+        }
+        panic!("{text:?} is not on the screen at {width} columns");
     }
 
     /// Removes box-drawing border characters and collapses whitespace.
@@ -445,6 +515,29 @@ mod tests {
         for width in 11..60 {
             let joined = wrap_text(text, width, 0).join(" ");
             assert_eq!(joined, text, "width {width}");
+        }
+    }
+
+    #[test]
+    fn key_hints_color_only_the_keys_also_after_wrapping() {
+        use zerohour_core::theme::THEMES;
+        let text = "  ↑↓ move · Enter type a time · Esc close (saved as you go)";
+        for theme in THEMES {
+            // From a width where every word gets a line of its own to one line for everything.
+            for width in 10..70 {
+                let lines = key_hint_lines(text, width, 2, theme);
+                // The same lines as plain wrapping gives: only the colors are new.
+                let plain: Vec<String> = lines.iter().map(ToString::to_string).collect();
+                assert_eq!(plain, wrap_text(text, width, 2), "at {width}");
+                // The words in the accent color, in order.
+                let keys: Vec<&str> = lines
+                    .iter()
+                    .flat_map(|line| &line.spans)
+                    .filter(|span| span.style.fg == Some(color(theme.accent)))
+                    .map(|span| span.content.trim())
+                    .collect();
+                assert_eq!(keys, ["↑↓", "Enter", "Esc"], "at {width}");
+            }
         }
     }
 

@@ -11,9 +11,19 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ### Changed
 
-- **Colored columns**: in the shared columns (inline and detail notes views, 100+ columns), locations
-  have the Tasks color and notes are green instead of grey, in every theme. Dates and repeat labels stay
-  grey, and so do the off view and the layouts under 100 columns.
+- **Less grey, more of your theme**, in every theme:
+  - In the shared columns (inline and detail notes views, 100+ columns), locations have the Tasks color
+    and notes are green.
+  - Due texts after tomorrow ("due in 4d") have the Tasks color, in every view. Today, tomorrow and
+    overdue keep their yellow and red. The rule is in core, so the Android app gets it with its next core
+    update.
+  - The counts in the box titles have their box's color; events' repeat labels and the line under the
+    banner have the Events color.
+  - The detail panel's border has the color of the selected item's box.
+  - Labels in the dialogs and popups, the calendar's weekdays and the stats cards' titles are colored, and
+    so are the keys in every popup's hints. Explanations in the popups are normal text.
+  - Still grey, to keep the lists calm: dates, hint words, examples, empty lists, and the location and note
+    in the off view and under 100 columns.
 
 ## [0.2.0] - 2026-12-27
 

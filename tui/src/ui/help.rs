@@ -62,7 +62,8 @@ pub fn draw(frame: &mut Frame, theme: &Theme, icons: IconMode) {
     let heading = Style::new()
         .fg(color(theme.fg))
         .add_modifier(Modifier::BOLD);
-    let muted = Style::new().fg(color(theme.muted));
+    // Sentences are normal text, because they're here to be read. The headings are bold.
+    let text = Style::new().fg(color(theme.fg));
 
     let mut lines = vec![Line::from(Span::styled("Keys", heading))];
     // `.chain(...)` continues one list with another; sync builds add their keys at the end.
@@ -88,13 +89,13 @@ pub fn draw(frame: &mut Frame, theme: &Theme, icons: IconMode) {
         "  2026-12-25 · 12/25 · today · tomorrow · +3d · +2w · +1m · fri",
         text_width,
         2,
-        muted,
+        text,
     ));
     lines.extend(wrapped_lines(
         "  or press Ctrl+D / F2 in the date field for a calendar",
         text_width,
         2,
-        muted,
+        text,
     ));
     lines.push(Line::default());
     lines.push(Line::from(Span::styled("Markers", heading)));
@@ -107,7 +108,11 @@ pub fn draw(frame: &mut Frame, theme: &Theme, icons: IconMode) {
             format!("{} event  ", Icon::Event.get(icons)),
             Style::new().fg(color(theme.event)),
         ),
-        Span::styled(format!("{} repeats  ", Icon::Repeat.get(icons)), muted),
+        // The color an event's repeat label has in the list.
+        Span::styled(
+            format!("{} repeats  ", Icon::Repeat.get(icons)),
+            Style::new().fg(color(theme.event)),
+        ),
         Span::styled(
             format!("{} overdue", Icon::Overdue.get(icons)),
             Style::new().fg(color(theme.danger)),
@@ -121,10 +126,13 @@ pub fn draw(frame: &mut Frame, theme: &Theme, icons: IconMode) {
          column wide and the borders line up.",
         text_width,
         2,
-        muted,
+        text,
     ));
     lines.push(Line::default());
-    lines.push(Line::from(Span::styled("Press any key to close.", muted)));
+    lines.push(Line::from(Span::styled(
+        "Press any key to close.",
+        Style::new().fg(color(theme.muted)),
+    )));
 
     let area = centered(frame.area(), width, popup_height(lines.len()));
     let block = popup_block(" Help ", theme, color(theme.accent));
@@ -137,6 +145,27 @@ mod tests {
     use super::*;
     use crate::ui::test_support::{WIDTHS, assert_shows, screen_text};
     use zerohour_core::theme::THEMES;
+
+    #[test]
+    fn explanations_are_normal_text() {
+        use crate::ui::test_support::text_color;
+        for theme in THEMES {
+            let shown = |text: &str| {
+                text_color(80, 60, text, |frame| {
+                    draw(frame, theme, IconMode::Unicode);
+                })
+            };
+            for text in [
+                "2026-12-25 · 12/25",
+                "or press Ctrl+D",
+                "Nerd Font icons need",
+            ] {
+                assert_eq!(shown(text), color(theme.fg), "{}: {text}", theme.name);
+            }
+            assert_eq!(shown("↻ repeats"), color(theme.event), "{}", theme.name);
+            assert_eq!(shown("Press any key"), color(theme.muted), "{}", theme.name);
+        }
+    }
 
     #[test]
     fn every_help_line_is_shown_in_full() {

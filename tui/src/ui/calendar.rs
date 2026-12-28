@@ -34,7 +34,7 @@ use zerohour_core::calendar::{
 };
 use zerohour_core::theme::Theme;
 
-use super::{centered, color, popup_block};
+use super::{centered, color, key_hint_lines, popup_block, popup_text_width};
 
 /// Popup width: the longest hint line (29) + 1 column of padding on each side + 2 borders.
 const WIDTH: u16 = 33;
@@ -164,7 +164,7 @@ pub fn draw(frame: &mut Frame, calendar: &Calendar, theme: &Theme, today: NaiveD
         color(theme.accent),
     );
     let inner = block.inner(area);
-    let muted = Style::new().fg(color(theme.muted));
+    let weekdays = Style::new().fg(color(theme.task));
 
     let mut lines: Vec<Line> = Vec::new();
     // Column headers: "Su Mo Tu ..." (each padded to the cell width).
@@ -172,7 +172,7 @@ pub fn draw(frame: &mut Frame, calendar: &Calendar, theme: &Theme, today: NaiveD
         .week_start
         .day_labels()
         .iter()
-        .map(|label| Span::styled(format!("{label} "), muted))
+        .map(|label| Span::styled(format!("{label} "), weekdays))
         .collect();
     lines.push(Line::from(header));
 
@@ -188,26 +188,31 @@ pub fn draw(frame: &mut Frame, calendar: &Calendar, theme: &Theme, today: NaiveD
             .collect();
         lines.push(Line::from(cells));
     }
-    lines.push(Line::from(Span::styled(
+    // Each hint fits its line, so nothing wraps and the popup keeps its fixed height.
+    let hint_width = popup_text_width(WIDTH);
+    lines.extend(key_hint_lines(
         "←→↑↓/hjkl day · PgUp/Dn month",
-        muted,
-    )));
+        hint_width,
+        0,
+        theme,
+    ));
     // The second hint line, or (right after a refused pick) why nothing was picked. It fits
     // the 29-column hint width: "not before the start (Dec 01)".
-    let second_hint = match (calendar.refused, calendar.earliest) {
-        (true, Some(first)) => Span::styled(
+    match (calendar.refused, calendar.earliest) {
+        (true, Some(first)) => lines.push(Line::from(Span::styled(
             format!("not before the start ({})", first.format("%b %d")),
             Style::new().fg(color(theme.danger)),
-        ),
-        _ => Span::styled(
-            format!(
+        ))),
+        _ => lines.extend(key_hint_lines(
+            &format!(
                 "t today · w week: {} · ⏎ pick",
                 calendar.week_start.day_labels()[0]
             ),
-            muted,
-        ),
-    };
-    lines.push(Line::from(second_hint));
+            hint_width,
+            0,
+            theme,
+        )),
+    }
 
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -415,6 +420,31 @@ mod tests {
         );
         assert_eq!(grid.date_at(&cal, grid.x + 7 * CELL_WIDTH, grid.y), None);
         assert_eq!(grid.date_at(&cal, grid.x, grid.y + 6), None, "hint line");
+    }
+
+    #[test]
+    fn weekdays_and_keys_are_colored_and_past_days_stay_quiet() {
+        use crate::ui::test_support::text_color;
+        use zerohour_core::theme::THEMES;
+
+        // Fri Oct 9 2026, with weeks starting on either day.
+        for week_start in [WeekStart::Sunday, WeekStart::Monday] {
+            let cal = Calendar::new(Some(d(2026, 10, 9)), d(2026, 10, 9), week_start);
+            for theme in THEMES {
+                let shown = |text: &str| {
+                    text_color(80, 24, text, |frame| {
+                        draw(frame, &cal, theme, d(2026, 10, 9));
+                    })
+                };
+                assert_eq!(shown("Tu We Th Fr Sa"), color(theme.task), "{}", theme.name);
+                for key in ["PgUp/Dn", "⏎"] {
+                    assert_eq!(shown(key), color(theme.accent), "{}: {key}", theme.name);
+                }
+                for quiet in ["month", "today", " 5  6  7"] {
+                    assert_eq!(shown(quiet), color(theme.muted), "{}: {quiet}", theme.name);
+                }
+            }
+        }
     }
 
     #[test]

@@ -25,7 +25,8 @@ use zerohour_core::theme::Theme;
 use unicode_width::UnicodeWidthStr;
 
 use super::{
-    centered, color, popup_block, popup_height, popup_text_width, wrap_text, wrapped_lines,
+    centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, wrap_text,
+    wrapped_lines,
 };
 
 /// The lead times `←`/`→` step through, in minutes. 0 = no earlier reminder.
@@ -270,7 +271,7 @@ pub fn draw(
     let accent = Style::new()
         .fg(color(theme.accent))
         .add_modifier(Modifier::BOLD);
-    let muted = Style::new().fg(color(theme.muted));
+    let label = Style::new().fg(color(theme.task));
     let fg = Style::new().fg(color(theme.fg));
     let check = |on: bool| if on { "[x] on" } else { "[ ] off" };
     let s = &form.settings;
@@ -304,7 +305,7 @@ pub fn draw(
             ),
             Row::Test => String::new(),
         };
-        let label_style = if focused { accent } else { muted };
+        let label_style = if focused { accent } else { label };
         // A value too wide for a narrow terminal wraps under the value column.
         let parts = if value.width() > value_width {
             wrap_text(&value, value_width, 0)
@@ -331,7 +332,7 @@ pub fn draw(
          `zerohour remind --print-units` prints it. The phone has its own settings.",
         text_width,
         2,
-        muted,
+        fg,
     ));
     if let Some((text, is_error)) = &form.message {
         let slot = if *is_error { theme.danger } else { theme.ok };
@@ -342,11 +343,11 @@ pub fn draw(
             Style::new().fg(color(slot)),
         ));
     }
-    lines.extend(wrapped_lines(
+    lines.extend(key_hint_lines(
         "  ↑↓ move · Space on/off · ←→ change · Enter type a time · Esc close (saved as you go)",
         text_width,
         2,
-        muted,
+        theme,
     ));
 
     let area = centered(frame.area(), width, popup_height(lines.len()));
@@ -472,6 +473,26 @@ mod tests {
         focus(&mut form, Row::Test);
         assert_eq!(form.handle_key(key(KeyCode::Enter)), RemindersOutcome::Test);
         assert_eq!(form.handle_key(key(KeyCode::Esc)), RemindersOutcome::Close);
+    }
+
+    #[test]
+    fn labels_keys_and_the_explanation_are_not_grey() {
+        use crate::ui::test_support::text_color;
+        use zerohour_core::theme::THEMES;
+
+        let form = RemindersForm::new(ReminderSettings::default());
+        for theme in THEMES {
+            let shown = |text: &str| {
+                text_color(80, 40, text, |frame| {
+                    draw(frame, &form, theme, IconMode::Unicode, TimeFormat::Hour12);
+                })
+            };
+            // The first row is focused, so "Day time" is an ordinary label.
+            assert_eq!(shown("Day time"), color(theme.task), "{}", theme.name);
+            assert_eq!(shown("Desktop popups"), color(theme.fg), "{}", theme.name);
+            assert_eq!(shown("Esc"), color(theme.accent), "{}", theme.name);
+            assert_eq!(shown("close"), color(theme.muted), "{}", theme.name);
+        }
     }
 
     #[test]

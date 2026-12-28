@@ -23,6 +23,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use zerohour_core::model::Kind;
 use zerohour_core::view;
 
 use super::{color, popup_text_width, truncate, wrap_text};
@@ -49,9 +50,16 @@ pub fn fits(rows: u16) -> bool {
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
     let muted = Style::new().fg(color(theme.muted));
+    // The border has the color of the box the selected item is in, so it's clear which list the
+    // panel belongs to. With nothing selected it's an ordinary frame.
+    let border = match app.selected_item().map(|item| item.kind) {
+        Some(Kind::Task) => theme.task,
+        Some(Kind::Event) => theme.event,
+        None => theme.border,
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(color(theme.border)))
+        .border_style(Style::new().fg(color(border)))
         .padding(Padding::horizontal(1));
 
     // `let ... else`: with both lists empty nothing is selected. Draw the empty box anyway, so
@@ -71,8 +79,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             .add_modifier(Modifier::BOLD),
     ));
 
-    // First the date and repeat, then the location if there is one, then the note (or a muted placeholder, so an item without
-    // one doesn't look like a drawing mistake).
+    // First the date and repeat, then the location if there is one, then the note (or a muted
+    // placeholder, so an item without one doesn't look like a drawing mistake).
     let when = view::when_text(item, app.today, app.icon_mode, app.time_format);
     let mut lines = vec![Line::from(Span::styled(truncate(&when, width), muted))];
     let text = Style::new().fg(color(theme.fg));
@@ -82,11 +90,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         let wrapped = note_lines(&format!("{LABEL}{location}"), width, LOCATION_LINES);
         room -= wrapped.len(); // at most LOCATION_LINES, so this can't go below zero
         for line in wrapped {
-            // The label is muted and the location itself normal text. `strip_prefix` gives the
-            // rest of the line after the label, which only the first line has.
+            // The label has the color locations have in the lists (`task`), and the location
+            // itself is normal text. `strip_prefix` gives the rest of the line after the label,
+            // which only the first line has.
             lines.push(match line.strip_prefix(LABEL) {
                 Some(rest) => Line::from(vec![
-                    Span::styled(LABEL, muted),
+                    Span::styled(LABEL, Style::new().fg(color(theme.task))),
                     Span::styled(rest.to_string(), text),
                 ]),
                 None => Line::from(Span::styled(line, text)),

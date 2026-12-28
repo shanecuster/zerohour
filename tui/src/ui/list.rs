@@ -236,13 +236,7 @@ fn split_heights(height: u16) -> (u16, u16) {
 }
 
 /// The bordered box around one section, titled with its marker, name and item count.
-fn section_block<'a>(
-    name: &'a str,
-    count: usize,
-    icon: &'a str,
-    section: Color,
-    theme: &Theme,
-) -> Block<'a> {
+fn section_block<'a>(name: &'a str, count: usize, icon: &'a str, section: Color) -> Block<'a> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(section))
@@ -253,7 +247,8 @@ fn section_block<'a>(
                 format!(" {name} "),
                 Style::new().fg(section).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!("({count}) "), Style::new().fg(color(theme.muted))),
+            // Not bold, so the name still stands out from the count.
+            Span::styled(format!("({count}) "), Style::new().fg(section)),
         ]))
         // One column of breathing room between the border and the rows.
         .padding(Padding::horizontal(1))
@@ -343,7 +338,6 @@ fn draw_tasks(
         app.tasks.len(),
         Icon::Task.get(mode),
         color(theme.task),
-        theme,
     );
 
     if app.tasks.is_empty() {
@@ -481,7 +475,6 @@ fn draw_events(
         app.events.len(),
         Icon::Event.get(mode),
         color(theme.event),
-        theme,
     );
 
     if app.events.is_empty() {
@@ -561,7 +554,8 @@ fn draw_events(
             cells.push(Cell::from(label_span(countdown, theme)));
             if !narrow {
                 let repeat = view::repeat_text(&row.item, mode);
-                cells.push(Cell::from(muted_span(repeat, theme)));
+                let events_color = Style::new().fg(color(theme.event));
+                cells.push(Cell::from(Span::styled(repeat, events_color)));
             }
             Row::new(cells)
         })
@@ -603,7 +597,7 @@ fn icon_span(icon: Icon, mode: IconMode, color: Color) -> Span<'static> {
     Span::styled(icon.get(mode), Style::new().fg(color))
 }
 
-/// Secondary text (a date, a repeat label, a note preview) in the theme's muted color.
+/// Secondary text (a date, a note preview) in the theme's muted color.
 fn muted_span(text: String, theme: &Theme) -> Span<'static> {
     Span::styled(text, Style::new().fg(color(theme.muted)))
 }
@@ -1072,6 +1066,7 @@ mod column_tests {
 #[cfg(test)]
 mod notes_tests {
     use super::*;
+    use crate::ui::test_support::text_color;
     use chrono::TimeDelta;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1514,31 +1509,12 @@ mod notes_tests {
         }
     }
 
-    /// The color `text` is drawn in, checked over its whole length. `text` has to be on the
-    /// screen; if it's there more than once, the first place counts.
+    /// The color `text` is drawn in on the main screen (see [`text_color`]).
     fn color_of(app: &mut App, width: u16, text: &str) -> Color {
-        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
-        terminal
-            .draw(|frame| {
-                let area = frame.area();
-                draw(frame, area, app);
-            })
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        for y in 0..24 {
-            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
-            if row.contains(text) {
-                let start = u16::try_from(column(&row, text)).unwrap();
-                let end = start + u16::try_from(text.chars().count()).unwrap();
-                let first = buffer[(start, y)].fg;
-                assert!(
-                    (start..end).all(|x| buffer[(x, y)].fg == first),
-                    "{text:?} has more than one color"
-                );
-                return first;
-            }
-        }
-        panic!("{text:?} is not on the screen at {width} columns");
+        text_color(width, 24, text, |frame| {
+            let area = frame.area();
+            draw(frame, area, app);
+        })
     }
 
     /// The app of [`app_with_locations`] in every theme, one after the other, with a name to
@@ -1552,21 +1528,65 @@ mod notes_tests {
     }
 
     #[test]
-    fn grid_locations_have_the_tasks_color_and_dates_and_repeats_stay_muted() {
+    fn grid_locations_repeats_and_dates_have_their_own_colors() {
         use zerohour_core::model::RepeatRule;
         for (mut app, context) in GRID_VIEWS.into_iter().flat_map(in_every_theme) {
             app.events[0].item.repeat = RepeatRule::Yearly;
             let (place, muted) = (color(app.theme.task), color(app.theme.muted));
+            let events_color = color(app.theme.event);
             for width in GRID_WIDTHS {
                 // A task's location and an event's: one color for both.
                 for text in ["Elm St", "Main ho"] {
                     assert_eq!(color_of(&mut app, width, text), place, "{context}: {text}");
                 }
-                assert_eq!(color_of(&mut app, width, "↻ yearly"), muted, "{context}");
+                assert_eq!(
+                    color_of(&mut app, width, "↻ yearly"),
+                    events_color,
+                    "{context}"
+                );
                 if width >= 140 {
                     assert_eq!(color_of(&mut app, width, "Wed Oct 28"), muted, "{context}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn counts_have_their_sections_color_in_every_view() {
+        for view in [NotesView::Off, NotesView::Inline, NotesView::Detail] {
+            for (mut app, context) in in_every_theme(view) {
+                let (tasks, events) = (color(app.theme.task), color(app.theme.event));
+                for width in [50, 80, 120] {
+                    // Three tasks and one event; the names are in the same color.
+                    let found = color_of(&mut app, width, "Tasks (3)");
+                    assert_eq!(found, tasks, "{context} at {width}");
+                    let found = color_of(&mut app, width, "Events (1)");
+                    assert_eq!(found, events, "{context} at {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repeat_labels_have_the_events_color_outside_the_grid_too() {
+        use zerohour_core::model::RepeatRule;
+        for (mut app, context) in in_every_theme(NotesView::Off) {
+            app.events[0].item.repeat = RepeatRule::Yearly;
+            let found = color_of(&mut app, 120, "↻ yearly");
+            assert_eq!(found, color(app.theme.event), "{context}");
+        }
+    }
+
+    #[test]
+    fn the_line_under_the_banner_has_the_events_color() {
+        for (mut app, context) in in_every_theme(NotesView::Off) {
+            app.show_banner = true;
+            // 40 rows: the banner needs a taller screen than the other tests use.
+            let found = text_color(100, 40, "20 days to", |frame| {
+                let area = frame.area();
+                draw(frame, area, &mut app);
+            });
+            assert_eq!(found, color(app.theme.event), "{context}");
         }
     }
 
@@ -1585,6 +1605,37 @@ mod notes_tests {
                 let whole = color_of(&mut app, 120, "separately at the desk");
                 assert_eq!(whole, text, "{context}: the panel");
             }
+        }
+    }
+
+    #[test]
+    fn the_panel_has_the_selected_items_color() {
+        for (mut app, context) in in_every_theme(NotesView::Detail) {
+            let theme = app.theme;
+            // The panel drawn by itself, so its corner is the only one on the screen.
+            let in_panel = |app: &App, text: &str| {
+                text_color(80, notes::HEIGHT, text, |frame| {
+                    notes::draw(frame, frame.area(), app);
+                })
+            };
+            // The first item is a task, and the one after the three tasks an event.
+            for (selected, expected) in [(0, theme.task), (3, theme.event)] {
+                app.selected = selected;
+                assert_eq!(in_panel(&app, "╭"), color(expected), "{context}");
+                // The label has the color locations have in the lists, for both kinds.
+                let label = in_panel(&app, "Location:");
+                assert_eq!(label, color(theme.task), "{context}");
+            }
+            // The date stays quiet.
+            assert_eq!(
+                in_panel(&app, "Wed Oct 28"),
+                color(theme.muted),
+                "{context}"
+            );
+            // Nothing selected: an ordinary frame.
+            app.tasks.clear();
+            app.events.clear();
+            assert_eq!(in_panel(&app, "╭"), color(theme.border), "{context}");
         }
     }
 

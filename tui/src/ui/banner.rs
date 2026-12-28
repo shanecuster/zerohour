@@ -80,7 +80,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let text = view::tagline(&app.events, app.today);
     lines.push(Line::from(Span::styled(
         truncate(&text, usize::from(area.width)),
-        Style::new().fg(color(theme.muted)),
+        // It's about an event, so it has the Events color.
+        Style::new().fg(color(theme.event)),
     )));
 
     // Every row has the same width, so centering each line keeps the letters lined up.

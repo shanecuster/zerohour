@@ -142,6 +142,9 @@ title, location, time, notes. Events show their notes too. From 140 columns ther
 - The priority is shown by its icon only, and an event's repeat follows its title ("Christmas ↻ yearly").
 - Locations have the color of the Tasks box and notes are green, in the colors of your theme. Dates
   stay grey.
+- Due texts and countdowns say how soon something is with their color, in every view: red is overdue,
+  yellow is today or tomorrow (for events, within a week), and after that they have the color of their box.
+  An event's "today!" and the days left of a running event are green.
 - The off view, and every view under 100 columns, keep the location behind the title, in grey.
 
 ### Locations
