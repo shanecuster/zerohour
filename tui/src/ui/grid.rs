@@ -17,8 +17,8 @@
 //!
 //! The location and the note have a color of their own, so a row doesn't read as one long grey
 //! line: the Tasks color (`task`), a blue or teal, for the location, and `ok`, a green, for the
-//! note. The date and the repeat label stay muted. (`accent` is only green in some themes, and
-//! in others hard to read as text.)
+//! note. (`accent` is only green in some themes, and in others hard to read as text.) An event's
+//! repeat label has the Events color. The date stays muted, which keeps the rows calm.
 //!
 //! The blank gap between the columns grows with the terminal (see [`preferred_gap`]).
 //!
@@ -73,8 +73,8 @@ pub struct GridItem {
     pub mark: Span<'static>,
     /// The title, in its color (red when overdue).
     pub title: Span<'static>,
-    /// An event's repeat label, shown muted after the title ("↻ yearly"); empty if there is
-    /// none. Tasks have the repeat icon in their title already.
+    /// An event's repeat label, shown in the Events color after the title ("↻ yearly"); empty
+    /// if there is none. Tasks have the repeat icon in their title already.
     pub repeat: String,
     /// The location, or an empty text.
     pub location: String,
@@ -215,7 +215,7 @@ impl Grid {
         if !item.repeat.is_empty() {
             title.push(Span::styled(
                 truncate(&format!(" {}", item.repeat), room),
-                muted,
+                Style::new().fg(color(theme.event)),
             ));
         }
 

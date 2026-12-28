@@ -353,6 +353,7 @@ pub(crate) mod test_support {
     use ratatui::Frame;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
 
     /// The terminal widths every popup is checked at.
     pub const WIDTHS: [u16; 3] = [60, 80, 120];
@@ -370,6 +371,33 @@ pub(crate) mod test_support {
             rows.push(row);
         }
         normalize(&rows.join(" "))
+    }
+
+    /// Renders `draw` on a `width` × `height` terminal and returns the color `text` is drawn in.
+    ///
+    /// Fails the test if `text` isn't on one row of the screen, or has more than one color. If
+    /// it's there more than once, the first place counts (top to bottom, left to right).
+    pub fn text_color(width: u16, height: u16, text: &str, draw: impl FnOnce(&mut Frame)) -> Color {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(draw).unwrap();
+        let buffer = terminal.backend().buffer();
+        for y in 0..height {
+            let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+            if let Some(start) = row.find(text) {
+                // `find` counts bytes. Every character here is one column wide, so the number
+                // of characters before the text is its column.
+                let column = row[..start].chars().count();
+                let colors: Vec<Color> = (column..column + text.chars().count())
+                    .map(|x| buffer[(u16::try_from(x).unwrap(), y)].fg)
+                    .collect();
+                assert!(
+                    colors.iter().all(|c| *c == colors[0]),
+                    "{text:?} has more than one color"
+                );
+                return colors[0];
+            }
+        }
+        panic!("{text:?} is not on the screen at {width} columns");
     }
 
     /// Removes box-drawing border characters and collapses whitespace.
