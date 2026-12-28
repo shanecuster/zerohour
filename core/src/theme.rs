@@ -328,6 +328,50 @@ mod tests {
         a.0.abs_diff(b.0) as u32 + a.1.abs_diff(b.1) as u32 + a.2.abs_diff(b.2) as u32
     }
 
+    /// How well text in color `a` can be read on background `b` (or the other way round): the
+    /// contrast ratio from the web accessibility guidelines (WCAG). It runs from 1, the same
+    /// color, to 21, black on white. Normal text should have at least 4.5.
+    fn contrast(a: Rgb, b: Rgb) -> f64 {
+        // How bright a color looks to the eye, 0 to 1.
+        let luminance = |c: Rgb| {
+            // A channel's value isn't proportional to the light the screen gives; this formula
+            // from the guidelines undoes that.
+            let light = |channel: u8| {
+                let v = f64::from(channel) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            // The eye is most sensitive to green and least to blue.
+            0.2126 * light(c.0) + 0.7152 * light(c.1) + 0.0722 * light(c.2)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        // The brighter one goes on top, so the order of the arguments doesn't matter.
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn contrast_matches_the_known_extremes() {
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        assert!((contrast(black, white) - 21.0).abs() < 0.01);
+        assert!((contrast(white, black) - 21.0).abs() < 0.01);
+        assert!((contrast(white, white) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn slots_used_for_whole_columns_of_text_are_readable_in_every_theme() {
+        // The lists draw locations in the task color and notes in the ok color. A new theme
+        // has to pick colors for them that can be read as text, not only seen as an icon.
+        for t in THEMES {
+            for (name, slot) in [("task", t.task), ("ok", t.ok)] {
+                let ratio = contrast(slot, t.bg);
+                assert!(ratio >= 4.5, "{}: {name} is only {ratio:.2} on bg", t.name);
+            }
+        }
+    }
+
     #[test]
     fn default_theme_is_first() {
         assert_eq!(THEMES[0].name, DEFAULT_THEME);
