@@ -20,7 +20,7 @@ use zerohour_core::icons::{Icon, IconMode};
 use zerohour_core::sync::SyncSettings;
 use zerohour_core::theme::Theme;
 
-use super::line_edit::Cursor;
+use super::line_edit::{Cursor, View};
 use super::{
     centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, tail_fit,
     wrap_text, wrapped_lines,
@@ -287,7 +287,19 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
             continue;
         }
         let label_style = if focused { accent } else { label };
-        let value = input_value(form, sync, *row, focused, value_width);
+        // The focused input row shows its cursor as a highlighted character, so it is drawn
+        // from styled pieces rather than through the plain-text path below.
+        if focused && let Some(view) = focused_view(form, sync, *row, value_width) {
+            let mut spans = vec![
+                marker,
+                Span::styled(format!("{:<LABEL_WIDTH$} ", row.label()), label_style),
+            ];
+            spans.extend(view.0.spans(text_style));
+            spans.push(Span::styled(view.1, text_style));
+            lines.push(Line::from(spans));
+            continue;
+        }
+        let value = input_value(form, sync, *row, value_width);
         // A value that's too wide (e.g. the on/off explanation on a narrow screen) wraps
         // under the value column; typed text is already cut to fit by `input_value`.
         let value_style = Style::new().fg(color(theme.fg));
@@ -395,27 +407,54 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-/// The text shown for one input row.
-fn input_value(form: &SyncForm, sync: &SyncUi, row: Row, focused: bool, width: usize) -> String {
-    // The focused row draws the cursor where it really is (a fresh one, at the end, if focus
-    // just moved here and no key has been pressed yet); the others just show their text.
-    let fit = |text: &str| {
-        if !focused {
-            tail_fit(text, width)
-        } else if form.cursor_row == row {
-            form.cursor.render(text, width)
-        } else {
-            Cursor::default().render(text, width)
-        }
+/// The focused input row split around its cursor, plus the note that follows it (only the
+/// password has one: whether a password is already saved). `None` for rows that aren't text.
+///
+/// The password's characters are never drawn: the view is made from one dot per typed
+/// character, so the cursor position (a character count) lines up with the real text.
+fn focused_view(
+    form: &SyncForm,
+    sync: &SyncUi,
+    row: Row,
+    width: usize,
+) -> Option<(View, &'static str)> {
+    // The cursor belongs to `cursor_row`; if focus just moved here and no key has been pressed
+    // yet, use a fresh one (at the end of the text).
+    let fresh = Cursor::default();
+    let cursor = if form.cursor_row == row {
+        &form.cursor
+    } else {
+        &fresh
     };
+    match row {
+        Row::Url => Some((cursor.render(&form.url, width), "")),
+        Row::Database => Some((cursor.render(&form.database, width), "")),
+        Row::Username => Some((cursor.render(&form.username, width), "")),
+        Row::Password => {
+            let dots = "•".repeat(form.password.chars().count());
+            let note = match sync.has_password {
+                _ if !form.password.is_empty() => "",
+                Some(true) => "(saved; type to replace)",
+                Some(false) => "(not saved)",
+                None => "",
+            };
+            // The note follows the dots, so they get the width that is left.
+            let room = width.saturating_sub(note.width()).max(6);
+            Some((cursor.render(&dots, room), note))
+        }
+        _ => None,
+    }
+}
+
+/// The text shown for one input row when it is not focused (no cursor).
+fn input_value(form: &SyncForm, sync: &SyncUi, row: Row, width: usize) -> String {
+    let fit = |text: &str| tail_fit(text, width);
     match row {
         Row::Enabled => {
             let state = if form.enabled { "[x] on" } else { "[ ] off" };
             format!("{state}   (off = this device stays local-only)")
         }
-        Row::Url if form.url.is_empty() && !focused => {
-            "e.g. https://couchdb.example.ts.net".to_string()
-        }
+        Row::Url if form.url.is_empty() => "e.g. https://couchdb.example.ts.net".to_string(),
         Row::Url => fit(&form.url),
         Row::Database => fit(&form.database),
         Row::Username => fit(&form.username),
@@ -702,13 +741,14 @@ mod tests {
         form.handle_key(key(KeyCode::Backspace));
         type_text(&mut form, "c");
         assert_eq!(form.password, "abcd");
-        // Drawn: one dot per character, the bar between the third and the fourth.
+        // Drawn: one dot per character, the cursor on the fourth.
         // A throwaway in-memory database gives a plain SyncUi with nothing saved.
         let db = zerohour_core::db::Db::open_in_memory().unwrap();
         let sync = SyncUi::new(&db, None).unwrap();
-        let shown = input_value(&form, &sync, Row::Password, true, 40);
-        assert!(shown.starts_with("•••▏•"), "{shown}");
-        assert!(!shown.contains('a'), "{shown}");
+        let (view, _) = focused_view(&form, &sync, Row::Password, 40).unwrap();
+        assert_eq!(view.before, "•••");
+        assert_eq!(view.under, "•");
+        assert_eq!(view.after, "");
     }
 
     #[test]

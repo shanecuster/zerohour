@@ -1163,7 +1163,7 @@ clicking to place the cursor and word jumps (`Ctrl+←`/`→`) were left out on 
 
 | File | What it does |
 |---|---|
-| `tui/src/ui/line_edit.rs` | The shared `Cursor`: `handle_key` edits a `String`, `render` draws the visible part with the `▏` bar and `…` where the text is cut off. |
+| `tui/src/ui/line_edit.rs` | The shared `Cursor`: `handle_key` edits a `String`, `render` splits the visible part around the cursor (`View`: before, the character under it, after), with `…` where the text is cut off. |
 | `tui/src/ui/add.rs` | Uses it for every text field; `edit_text` is the entry point. |
 | `tui/src/ui/reminders.rs` | Uses it while a day time is typed (`start_typing` resets the cursor). |
 | `tui/src/ui/sync_settings.rs` | Uses it for the four input rows, drawing dots for the password. |
@@ -1171,6 +1171,9 @@ clicking to place the cursor and word jumps (`Ctrl+←`/`→`) were left out on 
 
 ### Rules worth knowing
 
+- **The cursor is the character under it, in reverse colors** (a reversed space at the end of the text).
+  Nothing is inserted into the text, so the text never shifts or opens a gap while you move. An early
+  version drew a `▏` bar as a character, which did exactly that.
 - **Positions count characters, not bytes,** so `é` or `日` are edited whole and never split.
 - **Each field starts with the cursor at the end.** The form remembers which field its cursor belongs to
   and starts a fresh one when focus moves. A date picked from the calendar also puts it back at the end.

@@ -44,7 +44,7 @@ use zerohour_core::repeat::parse_date_input;
 use zerohour_core::theme::Theme;
 
 use super::calendar::{self, Calendar, CalendarOutcome, GridArea};
-use super::line_edit::Cursor;
+use super::line_edit::{Cursor, View};
 use super::{
     centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, tail_fit,
     truncate, wrapped_lines,
@@ -483,11 +483,19 @@ fn draw_fields(frame: &mut Frame, form: &Form, theme: &Theme, today: NaiveDate) 
         };
         // Values can't wrap (they're one input each), so the rare too-long one (the day
         // checkboxes on a narrow screen) is shortened with "…" instead.
-        let value = truncate(
-            &field_value(form, *field, is_focused, value_width),
-            value_width,
-        );
-        lines.push(Line::from(vec![
+        let value_style = Style::new().fg(color(theme.fg));
+        // The focused text field shows its cursor as a highlighted character; everything else
+        // is plain text.
+        let value_spans = if is_focused && field.is_text() {
+            text_view(form, *field, value_width).spans(value_style)
+        } else {
+            let value = truncate(
+                &field_value(form, *field, is_focused, value_width),
+                value_width,
+            );
+            vec![Span::styled(value, value_style)]
+        };
+        let mut row = vec![
             Span::styled(if is_focused { "› " } else { "  " }, label_style),
             Span::styled(
                 // `input.label` (not `field.label`): an event's date reads "Starts" once it
@@ -495,8 +503,9 @@ fn draw_fields(frame: &mut Frame, form: &Form, theme: &Theme, today: NaiveDate) 
                 format!("{:<LABEL_WIDTH$} ", form.input.label(*field)),
                 label_style,
             ),
-            Span::styled(value, Style::new().fg(color(theme.fg))),
-        ]));
+        ];
+        row.extend(value_spans);
+        lines.push(Line::from(row));
         // Right under the date, the time and the Nth weekday's month: how the input was
         // understood (words and color slot from core), wrapped under the value column
         // (14 = "› " + label + " ").
@@ -536,6 +545,27 @@ fn draw_fields(frame: &mut Frame, form: &Form, theme: &Theme, today: NaiveDate) 
     let block = popup_block(&format!(" {verb} {noun} "), theme, section_color);
     frame.render_widget(Clear, area);
     frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The focused text field split around its cursor, ready to draw (see [`View`]).
+fn text_view(form: &Form, field: Field, width: usize) -> View {
+    let text = match field {
+        Field::Title => &form.input.title,
+        Field::Date => &form.input.date_text,
+        Field::Time => &form.input.time_text,
+        Field::EveryN => &form.input.every_n,
+        Field::EndDate => &form.input.end_text,
+        Field::Location => &form.input.location,
+        _ => &form.input.notes,
+    };
+    debug_assert!(field.is_text());
+    // If focus just moved here and no key has been pressed yet, the stored cursor belongs to
+    // another field, so use a fresh one (at the end of the text).
+    if form.cursor_field == field {
+        form.cursor.render(text, width)
+    } else {
+        Cursor::default().render(text, width)
+    }
 }
 
 /// The text shown for one field's value. Text fields get a cursor when focused; choice fields
@@ -595,17 +625,8 @@ fn field_value(form: &Form, field: Field, focused: bool, width: usize) -> String
                 _ => &form.input.notes,
             };
             debug_assert!(field.is_text());
-            if focused {
-                // The cursor is drawn where it really is. If focus just moved here and no key
-                // has been pressed yet, the stored cursor belongs to another field, so show
-                // a fresh one (at the end of the text).
-                if form.cursor_field == field {
-                    form.cursor.render(text, width)
-                } else {
-                    Cursor::default().render(text, width)
-                }
-            } else if text.is_empty() && matches!(field, Field::Date | Field::Time | Field::EndDate)
-            {
+            // (A focused text field is drawn by `text_view` instead, with a highlighted cursor.)
+            if text.is_empty() && matches!(field, Field::Date | Field::Time | Field::EndDate) {
                 "(none)".to_string()
             } else {
                 tail_fit(text, width)
@@ -1394,11 +1415,16 @@ mod tests {
     #[test]
     fn the_drawn_cursor_follows_the_edit_position() {
         let mut form = title_form("abc");
-        let shown = |form: &Form| field_value(form, Field::Title, true, 20);
-        assert_eq!(shown(&form), "abc▏");
+        // The character under the cursor, in brackets; nothing is inserted into the text, so
+        // the text itself never moves.
+        let shown = |form: &Form| {
+            let view = text_view(form, Field::Title, 20);
+            format!("{}[{}]{}", view.before, view.under, view.after)
+        };
+        assert_eq!(shown(&form), "abc[ ]");
         form.handle_key(key(KeyCode::Left), today());
-        assert_eq!(shown(&form), "ab▏c");
+        assert_eq!(shown(&form), "ab[c]");
         form.handle_key(key(KeyCode::Home), today());
-        assert_eq!(shown(&form), "▏abc");
+        assert_eq!(shown(&form), "[a]bc");
     }
 }

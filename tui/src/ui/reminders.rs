@@ -303,12 +303,20 @@ pub fn draw(
             Row::Enabled => format!("{}   (this computer only)", check(s.enabled)),
             Row::Lead => format!("‹ {} ›", lead_text(s.lead_minutes)),
             Row::DayTime => match &form.typing {
-                Some(text) => format!(
-                    "{}{HINT}",
-                    // The hint keeps its place; the text and cursor get the width left over.
-                    form.cursor
-                        .render(text, value_width.saturating_sub(HINT.width()).max(6))
-                ),
+                // Typing: the text with its highlighted cursor, then the hint. It is drawn
+                // right here (not through the wrapping below) because it is made of styled
+                // pieces. The hint keeps its place; the text gets the width left over.
+                Some(text) => {
+                    let room = value_width.saturating_sub(HINT.width()).max(6);
+                    let mut spans = vec![
+                        marker,
+                        Span::styled(format!("{:<LABEL_WIDTH$} ", row.label()), accent),
+                    ];
+                    spans.extend(form.cursor.render(text, room).spans(fg));
+                    spans.push(Span::styled(HINT, fg));
+                    lines.push(Line::from(spans));
+                    continue;
+                }
                 None => format!(
                     "‹ {} ›   (tasks with no time)",
                     format_time(s.day_time, time_format)
