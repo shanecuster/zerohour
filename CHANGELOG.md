@@ -6,6 +6,11 @@ All notable changes to zerohour. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- **Move around in text and fix it in the middle.** Every text box (the add/edit dialog, the reminders
+  day time and the sync settings) now has a cursor: `←` `→` move it, `Home` and `End` (or `Ctrl+A` and
+  `Ctrl+E`) jump to the ends, `Delete` removes the character under it, `Backspace` the one before it, and
+  typing inserts at the cursor. `Ctrl+U` still clears the box. Long text scrolls to keep the cursor in
+  view, and the password box still shows dots. On the choice rows `←` `→` still change the choice.
 - **Notes view popup**: `V` lists the three notes views (off, inline, detail) with the saved one marked
   `(x)`. Moving previews the view behind the popup, `Enter` keeps it and `Esc` goes back to the old one;
   `o`, `i` and `d` pick a view in one press. `N` still cycles through them, and the saved setting

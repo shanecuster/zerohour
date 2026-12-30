@@ -13,7 +13,7 @@
 
 use chrono::{NaiveTime, TimeDelta};
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -24,6 +24,7 @@ use zerohour_core::theme::Theme;
 
 use unicode_width::UnicodeWidthStr;
 
+use super::line_edit::Cursor;
 use super::{
     centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, wrap_text,
     wrapped_lines,
@@ -34,6 +35,9 @@ const LEAD_CHOICES: [u32; 8] = [0, 5, 10, 15, 30, 60, 120, 1440];
 
 /// How far `←`/`→` move the day time.
 const DAY_TIME_STEP_MINUTES: i64 = 15;
+
+/// What follows the day time while it is being typed.
+const HINT: &str = "  (Enter save · Esc keep)";
 
 /// One row of the popup, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +93,9 @@ pub struct RemindersForm {
     pub focus: usize,
     /// A day time being typed ("7:30am"), or `None` when not typing. Saved on `Enter`.
     pub typing: Option<String>,
+    /// Where the text cursor is in the day time being typed. Starts at the end each time typing
+    /// starts (see [`Self::start_typing`]).
+    cursor: Cursor,
     /// A message under the rows ("Test sent", a typing mistake...): (text, is_error).
     pub message: Option<(String, bool)>,
 }
@@ -100,8 +107,17 @@ impl RemindersForm {
             settings,
             focus: 0,
             typing: None,
+            cursor: Cursor::default(),
             message: None,
         }
+    }
+
+    /// Starts typing a new day time, beginning with `first` (empty, or the digit just pressed),
+    /// with the cursor after it.
+    fn start_typing(&mut self, first: String) {
+        self.typing = Some(first);
+        self.cursor = Cursor::default();
+        self.message = None;
     }
 
     /// The focused row.
@@ -130,10 +146,7 @@ impl RemindersForm {
                 Row::Digest => return self.change(|s| s.overdue_digest = !s.overdue_digest),
                 Row::Lead => return self.step_lead(1),
                 // Enter on the day time starts typing a new one.
-                Row::DayTime => {
-                    self.typing = Some(String::new());
-                    self.message = None;
-                }
+                Row::DayTime => self.start_typing(String::new()),
                 Row::Test => {
                     self.message = None;
                     return RemindersOutcome::Test;
@@ -143,29 +156,26 @@ impl RemindersForm {
             KeyCode::Left | KeyCode::Char('h') => return self.step(row, -1),
             // Typing a digit on the day time row starts typing straight away.
             KeyCode::Char(c) if row == Row::DayTime && c.is_ascii_digit() => {
-                self.typing = Some(c.to_string());
-                self.message = None;
+                self.start_typing(c.to_string());
             }
             _ => {}
         }
         RemindersOutcome::Continue
     }
 
-    /// Keys while a day time is being typed: text, `Backspace`, `Enter` to save, `Esc` to
-    /// stop without changing it.
+    /// Keys while a day time is being typed: text edited at the cursor (← → Home End Delete
+    /// Backspace Ctrl+U), `Enter` to save, `Esc` to stop without changing it.
     fn typing_key(&mut self, key: KeyEvent) -> RemindersOutcome {
         // `as_mut` borrows the text inside the `Option` so it can be changed in place.
         let Some(text) = self.typing.as_mut() else {
             return RemindersOutcome::Continue;
         };
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // The cursor handles editing keys; anything it doesn't know (Esc, Enter...) is ours.
+        if self.cursor.handle_key(text, &key, |_| true) {
+            return RemindersOutcome::Continue;
+        }
         match key.code {
             KeyCode::Esc => self.typing = None,
-            KeyCode::Backspace => {
-                text.pop();
-            }
-            KeyCode::Char('u') if ctrl => text.clear(),
-            KeyCode::Char(c) if !ctrl => text.push(c),
             KeyCode::Enter => {
                 // Core's time parser understands "9", "9am", "7:30 pm", "14:00"...
                 match parse_time_input(text) {
@@ -293,7 +303,20 @@ pub fn draw(
             Row::Enabled => format!("{}   (this computer only)", check(s.enabled)),
             Row::Lead => format!("‹ {} ›", lead_text(s.lead_minutes)),
             Row::DayTime => match &form.typing {
-                Some(text) => format!("{text}▏  (Enter save · Esc keep)"),
+                // Typing: the text with its highlighted cursor, then the hint. It is drawn
+                // right here (not through the wrapping below) because it is made of styled
+                // pieces. The hint keeps its place; the text gets the width left over.
+                Some(text) => {
+                    let room = value_width.saturating_sub(HINT.width()).max(6);
+                    let mut spans = vec![
+                        marker,
+                        Span::styled(format!("{:<LABEL_WIDTH$} ", row.label()), accent),
+                    ];
+                    spans.extend(form.cursor.render(text, room).spans(fg));
+                    spans.push(Span::styled(HINT, fg));
+                    lines.push(Line::from(spans));
+                    continue;
+                }
                 None => format!(
                     "‹ {} ›   (tasks with no time)",
                     format_time(s.day_time, time_format)
@@ -360,6 +383,7 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -532,5 +556,39 @@ mod tests {
             });
             assert_shows(&screen, width, &expected);
         }
+    }
+
+    #[test]
+    fn a_typed_day_time_can_be_fixed_in_the_middle() {
+        let mut form = RemindersForm::new(ReminderSettings::default());
+        focus(&mut form, Row::DayTime);
+        // "7:3am" is missing its 0: walk back over "am" and type it in.
+        for c in "7:3am".chars() {
+            form.handle_key(key(KeyCode::Char(c)));
+        }
+        form.handle_key(key(KeyCode::Left));
+        form.handle_key(key(KeyCode::Left));
+        form.handle_key(key(KeyCode::Char('0')));
+        assert_eq!(form.typing.as_deref(), Some("7:30am"));
+        assert_eq!(
+            saved(form.handle_key(key(KeyCode::Enter))).day_time,
+            t(7, 30)
+        );
+    }
+
+    #[test]
+    fn a_new_day_time_starts_with_the_cursor_at_the_end() {
+        let mut form = RemindersForm::new(ReminderSettings::default());
+        focus(&mut form, Row::DayTime);
+        form.handle_key(key(KeyCode::Enter));
+        for c in "12".chars() {
+            form.handle_key(key(KeyCode::Char(c)));
+        }
+        form.handle_key(key(KeyCode::Home));
+        form.handle_key(key(KeyCode::Esc)); // stop typing
+        // Next time: a digit starts a new text, with the cursor after it.
+        form.handle_key(key(KeyCode::Char('9')));
+        form.handle_key(key(KeyCode::Char('5')));
+        assert_eq!(form.typing.as_deref(), Some("95"));
     }
 }

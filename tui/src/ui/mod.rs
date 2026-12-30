@@ -25,6 +25,7 @@ pub mod banner;
 pub mod calendar;
 pub mod grid;
 pub mod help;
+pub mod line_edit;
 pub mod list;
 pub mod notes;
 pub mod reminders;
