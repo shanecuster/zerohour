@@ -14,6 +14,10 @@
 //!
 //! Editing skips step 1 (an item's kind can't change) and starts with the fields pre-filled.
 //!
+//! Text fields have a cursor: ←/→ move it, Home/End (or Ctrl+A/Ctrl+E) jump to the ends, Delete and
+//! Backspace remove the character under and before it, and typing inserts at it (`line_edit.rs`).
+//! Ctrl+U clears the field. On choice fields ←/→ still change the choice.
+//!
 //! The date field and the "Ends on" / "Until" field also have a month-grid picker (Ctrl+D or
 //! F2, see `calendar.rs`); typing a date still works. For the end date the picker won't pick
 //! a day before the start.
@@ -519,9 +523,11 @@ fn draw_fields(frame: &mut Frame, form: &Form, theme: &Theme, today: NaiveDate) 
     // The hint names the keys that do something on the focused field.
     let hint = match focused {
         Field::Date | Field::EndDate => {
-            "Tab/↑↓ move · Ctrl+D/F2 calendar · Enter save · Esc cancel"
+            "Tab/↑↓ move · ←→ cursor · Ctrl+D/F2 calendar · Enter save · Esc cancel"
         }
         Field::Days => "↑↓ move · ←→ day · Space on/off · Enter save · Esc cancel",
+        // Text fields: ←→ (and Home, End, Delete) move the cursor through the text.
+        f if f.is_text() => "Tab/↑↓ move · ←→ cursor · Enter save · Esc cancel",
         _ => "Tab/↑↓ move · ←→ change · Enter save · Esc cancel",
     };
     lines.extend(hint_lines(hint, text_width, theme));
@@ -975,13 +981,19 @@ mod tests {
                 "Notes",
                 "e.g. 12/25, 2026-12-25, +3d, +2w, tomorrow, fri",
                 "e.g. 2pm, 2:30 pm, 14:30 (empty = any time that day)",
-                "Tab/↑↓ move · ←→ change · Enter save · Esc cancel",
+                "Tab/↑↓ move · ←→ cursor · Enter save · Esc cancel",
             ],
         );
         focus_on(&mut form, Field::Date);
         assert_dialog_shows(
             &form,
-            &["Tab/↑↓ move · Ctrl+D/F2 calendar · Enter save · Esc cancel"],
+            &["Tab/↑↓ move · ←→ cursor · Ctrl+D/F2 calendar · Enter save · Esc cancel"],
+        );
+        // A choice field still says ←→ change.
+        focus_on(&mut form, Field::Priority);
+        assert_dialog_shows(
+            &form,
+            &["Tab/↑↓ move · ←→ change · Enter save · Esc cancel"],
         );
         // A long error message.
         form.error = parse_date_input("not a date at all", today()).err();
@@ -1226,7 +1238,7 @@ mod tests {
         focus_on(&mut task, Field::EndDate);
         assert_dialog_shows(
             &task,
-            &["Tab/↑↓ move · Ctrl+D/F2 calendar · Enter save · Esc cancel"],
+            &["Tab/↑↓ move · ←→ cursor · Ctrl+D/F2 calendar · Enter save · Esc cancel"],
         );
     }
 

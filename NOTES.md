@@ -1149,3 +1149,40 @@ back. `o`, `i` and `d` pick a view in one press. `N` still steps to the next vie
 - **Title:** Run only the notes popup tests
   **Command:** `cargo test -p zerohour notes_popup`
   **When:** after changing the popup's keys or its look.
+
+## Moving the cursor in text boxes (done 2026-12-30)
+
+### What changed, in plain words
+
+Text boxes used to add to the end and remove the last character, so fixing a typo meant deleting
+everything after it. Now every text box has a cursor you move with `←` `→`, `Home` and `End` (also
+`Ctrl+A` and `Ctrl+E`). `Delete` removes the character under the cursor, `Backspace` the one before it, and
+typing inserts at the cursor. `Ctrl+U` still clears the box. This covers the add/edit dialog, the day time
+in the reminders popup and the sync settings (including the password, which stays dots). Keyboard only;
+clicking to place the cursor and word jumps (`Ctrl+←`/`→`) were left out on purpose.
+
+| File | What it does |
+|---|---|
+| `tui/src/ui/line_edit.rs` | The shared `Cursor`: `handle_key` edits a `String`, `render` draws the visible part with the `▏` bar and `…` where the text is cut off. |
+| `tui/src/ui/add.rs` | Uses it for every text field; `edit_text` is the entry point. |
+| `tui/src/ui/reminders.rs` | Uses it while a day time is typed (`start_typing` resets the cursor). |
+| `tui/src/ui/sync_settings.rs` | Uses it for the four input rows, drawing dots for the password. |
+| `tui/src/app.rs` | `Overlay::Form` is now boxed, because the form grew and clippy objects to a big enum variant. |
+
+### Rules worth knowing
+
+- **Positions count characters, not bytes,** so `é` or `日` are edited whole and never split.
+- **Each field starts with the cursor at the end.** The form remembers which field its cursor belongs to
+  and starts a fresh one when focus moves. A date picked from the calendar also puts it back at the end.
+- **`←` `→` on a choice field still change the choice.** The bottom hint says "cursor" on text fields and
+  "change" on choice fields.
+- **The "every N" box still takes digits only,** and a refused character does nothing at all.
+- **Ctrl+D and the other Ctrl shortcuts are not typed.** Only `Ctrl+A`, `Ctrl+E` and `Ctrl+U` are text keys.
+- **The sync settings only build with the `sync` feature,** so check both: `cargo clippy --all-targets
+  --features sync -- -D warnings` and `cargo test --features sync`.
+
+### Save to your personal notes
+
+- **Title:** Run only the text cursor tests
+  **Command:** `cargo test -p zerohour line_edit` (add `--features sync` for the sync settings tests)
+  **When:** after changing how text boxes are edited or drawn.
