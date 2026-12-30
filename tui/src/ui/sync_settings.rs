@@ -11,7 +11,7 @@
 //! replaces it. It's always drawn as dots.
 
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -20,6 +20,7 @@ use zerohour_core::icons::{Icon, IconMode};
 use zerohour_core::sync::SyncSettings;
 use zerohour_core::theme::Theme;
 
+use super::line_edit::Cursor;
 use super::{
     centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, tail_fit,
     wrap_text, wrapped_lines,
@@ -106,6 +107,10 @@ pub struct SyncForm {
     pub focus: usize,
     /// True while asking "really reset?".
     pub confirm_reset: bool,
+    /// Where the text cursor is in the focused input row (see [`Cursor`]).
+    cursor: Cursor,
+    /// Which row `cursor` belongs to; a different focused row starts its cursor at the end.
+    cursor_row: Row,
     /// A message under the form (validation problems, "saved"...): (text, is_error).
     pub message: Option<(String, bool)>,
 }
@@ -121,6 +126,8 @@ impl SyncForm {
             password: String::new(),
             focus: 0,
             confirm_reset: false,
+            cursor: Cursor::default(),
+            cursor_row: Row::Url,
             message: None,
         }
     }
@@ -156,6 +163,26 @@ impl SyncForm {
         }
     }
 
+    /// Lets the cursor handle `key` on an input `row`. Returns `true` if it did.
+    ///
+    /// The cursor is moved out of `self` for the call (`std::mem::take` leaves a fresh default
+    /// behind) because Rust won't lend out the text and the cursor, two parts of `self`,
+    /// through two method calls at once. It is put back afterwards.
+    fn edit_text(&mut self, row: Row, key: &KeyEvent) -> bool {
+        // A different row than last time: its cursor starts at the end of its text.
+        if self.cursor_row != row {
+            self.cursor = Cursor::default();
+            self.cursor_row = row;
+        }
+        let mut cursor = std::mem::take(&mut self.cursor);
+        let handled = match self.text_mut(row) {
+            Some(text) => cursor.handle_key(text, key, |_| true),
+            None => false,
+        };
+        self.cursor = cursor;
+        handled
+    }
+
     /// Handles one key press.
     pub fn handle_key(&mut self, key: KeyEvent) -> SyncFormOutcome {
         // While confirming a reset, only y/n (or Enter/Esc) mean anything.
@@ -171,8 +198,15 @@ impl SyncForm {
         }
 
         let row = self.focused();
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let count = Row::ALL.len();
+
+        // Input rows first: ← → Home End Delete Backspace Ctrl+U Ctrl+A Ctrl+E and typing all
+        // edit at the cursor. Keys that aren't text editing (Enter, Tab, Esc...) come back
+        // unhandled and fall through to the match below.
+        if self.edit_text(row, &key) {
+            return SyncFormOutcome::Continue;
+        }
+
         match key.code {
             KeyCode::Esc => return SyncFormOutcome::Close,
             KeyCode::Tab | KeyCode::Down => self.focus = (self.focus + 1) % count,
@@ -193,21 +227,6 @@ impl SyncForm {
                 // Enter in a text field moves on to the next row, like in most forms.
                 _ => self.focus = (self.focus + 1) % count,
             },
-            KeyCode::Char('u') if ctrl => {
-                if let Some(text) = self.text_mut(row) {
-                    text.clear();
-                }
-            }
-            KeyCode::Backspace => {
-                if let Some(text) = self.text_mut(row) {
-                    text.pop();
-                }
-            }
-            KeyCode::Char(c) if !ctrl => {
-                if let Some(text) = self.text_mut(row) {
-                    text.push(c);
-                }
-            }
             _ => {}
         }
         SyncFormOutcome::Continue
@@ -378,8 +397,17 @@ pub fn draw(frame: &mut Frame, form: &SyncForm, sync: &SyncUi, theme: &Theme, ic
 
 /// The text shown for one input row.
 fn input_value(form: &SyncForm, sync: &SyncUi, row: Row, focused: bool, width: usize) -> String {
-    let cursor = if focused { "▏" } else { "" };
-    let fit = |text: &str| format!("{}{cursor}", tail_fit(text, width.saturating_sub(1)));
+    // The focused row draws the cursor where it really is (a fresh one, at the end, if focus
+    // just moved here and no key has been pressed yet); the others just show their text.
+    let fit = |text: &str| {
+        if !focused {
+            tail_fit(text, width)
+        } else if form.cursor_row == row {
+            form.cursor.render(text, width)
+        } else {
+            Cursor::default().render(text, width)
+        }
+    };
     match row {
         Row::Enabled => {
             let state = if form.enabled { "[x] on" } else { "[ ] off" };
@@ -423,6 +451,7 @@ pub fn state_text(state: &SyncState) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ratatui::crossterm::event::KeyModifiers;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -649,5 +678,56 @@ mod tests {
     fn esc_closes() {
         let mut form = filled();
         assert_eq!(form.handle_key(key(KeyCode::Esc)), SyncFormOutcome::Close);
+    }
+
+    #[test]
+    fn the_url_can_be_fixed_in_the_middle() {
+        let mut form = filled();
+        focus(&mut form, Row::Url);
+        // The cursor starts at the end ("...ts.net"); jump to the start and change "https".
+        form.handle_key(key(KeyCode::Home));
+        for _ in 0..5 {
+            form.handle_key(key(KeyCode::Delete));
+        }
+        type_text(&mut form, "http");
+        assert_eq!(form.url, "http://couchdb.example.ts.net");
+    }
+
+    #[test]
+    fn the_password_is_edited_at_the_cursor_and_drawn_as_dots() {
+        let mut form = filled();
+        focus(&mut form, Row::Password);
+        type_text(&mut form, "abxd");
+        form.handle_key(key(KeyCode::Left));
+        form.handle_key(key(KeyCode::Backspace));
+        type_text(&mut form, "c");
+        assert_eq!(form.password, "abcd");
+        // Drawn: one dot per character, the bar between the third and the fourth.
+        // A throwaway in-memory database gives a plain SyncUi with nothing saved.
+        let db = zerohour_core::db::Db::open_in_memory().unwrap();
+        let sync = SyncUi::new(&db, None).unwrap();
+        let shown = input_value(&form, &sync, Row::Password, true, 40);
+        assert!(shown.starts_with("•••▏•"), "{shown}");
+        assert!(!shown.contains('a'), "{shown}");
+    }
+
+    #[test]
+    fn each_row_starts_with_its_cursor_at_the_end() {
+        let mut form = filled();
+        focus(&mut form, Row::Url);
+        form.handle_key(key(KeyCode::Home));
+        focus(&mut form, Row::Database);
+        type_text(&mut form, "2");
+        assert_eq!(form.database, "zerohour2");
+    }
+
+    #[test]
+    fn the_switch_and_buttons_ignore_text_keys() {
+        let mut form = filled();
+        focus(&mut form, Row::Save);
+        form.handle_key(key(KeyCode::Left));
+        form.handle_key(key(KeyCode::Char('x')));
+        assert_eq!(form.url, "https://couchdb.example.ts.net");
+        assert_eq!(form.database, "zerohour");
     }
 }
