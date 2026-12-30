@@ -159,8 +159,9 @@ impl NotesView {
 pub enum Overlay {
     None,
     Help,
-    /// The add/edit dialog.
-    Form(Form),
+    /// The add/edit dialog (boxed: it is by far the biggest popup state, and an enum is as
+    /// big as its biggest variant, so boxing keeps every `Overlay` small).
+    Form(Box<Form>),
     /// Theme picker: `selected` is being previewed live; `original` is restored on `Esc`.
     ThemePicker {
         selected: usize,
@@ -600,10 +601,10 @@ impl App {
             }
             Action::Top => self.selected = 0,
             Action::Bottom => self.selected = rows.saturating_sub(1),
-            Action::Add => self.overlay = Overlay::Form(Form::new_add(self.form_prefs())),
+            Action::Add => self.overlay = Overlay::Form(Box::new(Form::new_add(self.form_prefs()))),
             Action::Edit => {
                 if let Some(item) = self.selected_item() {
-                    self.overlay = Overlay::Form(Form::edit(item, self.form_prefs()));
+                    self.overlay = Overlay::Form(Box::new(Form::edit(item, self.form_prefs())));
                 }
             }
             Action::Complete => self.complete_selected()?,

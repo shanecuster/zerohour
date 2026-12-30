@@ -25,7 +25,6 @@ pub mod banner;
 pub mod calendar;
 pub mod grid;
 pub mod help;
-#[allow(dead_code)] // temporary: the screens start using it in the next commits
 pub mod line_edit;
 pub mod list;
 pub mod notes;

@@ -40,6 +40,7 @@ use zerohour_core::repeat::parse_date_input;
 use zerohour_core::theme::Theme;
 
 use super::calendar::{self, Calendar, CalendarOutcome, GridArea};
+use super::line_edit::Cursor;
 use super::{
     centered, color, key_hint_lines, popup_block, popup_height, popup_text_width, tail_fit,
     truncate, wrapped_lines,
@@ -89,6 +90,11 @@ pub struct Form {
     pub calendar_field: Field,
     /// Display settings the form needs (week start, 12/24-hour times).
     pub prefs: FormPrefs,
+    /// Where the text cursor is in the focused text field (see [`Cursor`]).
+    cursor: Cursor,
+    /// Which field `cursor` belongs to. When focus moves to another field the cursor starts
+    /// again at the end of that field's text, as a new box should.
+    cursor_field: Field,
 }
 
 /// The user's display settings that the form needs, passed in when it opens.
@@ -114,6 +120,8 @@ impl Form {
             calendar: None,
             calendar_field: Field::Date,
             prefs,
+            cursor: Cursor::default(),
+            cursor_field: Field::Title,
         }
     }
 
@@ -148,6 +156,8 @@ impl Form {
             self.input.set_date(date);
         }
         self.calendar = None;
+        // The text changed under the cursor: put it back at the end of the new date.
+        self.cursor = Cursor::default();
     }
 
     /// The scroll wheel over the open date picker: one month back (`-1`) or forward (`1`).
@@ -232,6 +242,13 @@ impl Form {
         let field = self.focused();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
+        // Text fields first: ← → Home End Delete Backspace Ctrl+U Ctrl+A Ctrl+E and typing all
+        // edit at the cursor. Keys that are not text editing (Enter, Tab, Ctrl+D...) come back
+        // unhandled and fall through to the match below.
+        if self.edit_text(field, &key) {
+            return FormOutcome::Continue;
+        }
+
         match key.code {
             KeyCode::Enter => match self.input.validate(today) {
                 Ok(data) => return FormOutcome::Save(data),
@@ -242,7 +259,8 @@ impl Form {
             KeyCode::BackTab | KeyCode::Up => {
                 self.focus = (self.focus + field_count - 1) % field_count;
             }
-            // Left/Right change "choice" fields; Space toggles the checkbox.
+            // On text fields ←/→ were already taken by the cursor above, so what reaches here
+            // changes "choice" fields; Space toggles the checkbox.
             KeyCode::Left => self.cycle(field, false),
             KeyCode::Right => self.cycle(field, true),
             KeyCode::Char(' ') if field == Field::KeepAfterPass => {
@@ -273,29 +291,35 @@ impl Form {
                     Some(Calendar::new(current, today, self.prefs.week_start).with_earliest(start));
                 self.calendar_field = Field::EndDate;
             }
-            // Ctrl+U clears the focused text field (same as in a shell).
-            KeyCode::Char('u') if ctrl => {
-                if let Some(text) = self.text_mut(field) {
-                    text.clear();
-                }
-            }
-            KeyCode::Backspace => {
-                if let Some(text) = self.text_mut(field) {
-                    text.pop();
-                }
-            }
-            KeyCode::Char(c) if !ctrl => {
-                // The "every N" box only accepts digits.
-                let allowed = field != Field::EveryN || c.is_ascii_digit();
-                if allowed && let Some(text) = self.text_mut(field) {
-                    text.push(c);
-                }
-            }
             _ => {}
         }
         // A field may have appeared/disappeared (e.g. repeat changed); keep focus in range.
         self.focus = self.focus.min(self.fields().len() - 1);
         FormOutcome::Continue
+    }
+
+    /// Lets the cursor handle `key` on a text `field`. Returns `true` if it did.
+    ///
+    /// The cursor is moved out of `self` for the call (`std::mem::take` leaves a fresh default
+    /// in its place) because Rust won't lend out the text (a part of `self.input`) and the
+    /// cursor (another part of `self`) through two method calls at once; this way each is
+    /// borrowed on its own, and the cursor is put back afterwards.
+    fn edit_text(&mut self, field: Field, key: &KeyEvent) -> bool {
+        // A different field than last time: its cursor starts at the end of its text.
+        if self.cursor_field != field {
+            self.cursor = Cursor::default();
+            self.cursor_field = field;
+        }
+        let mut cursor = std::mem::take(&mut self.cursor);
+        let handled = match self.text_mut(field) {
+            // The "every N" box only accepts digits.
+            Some(text) => {
+                cursor.handle_key(text, key, |c| field != Field::EveryN || c.is_ascii_digit())
+            }
+            None => false,
+        };
+        self.cursor = cursor;
+        handled
     }
 
     /// Returns a mutable borrow of the text behind a text field, or `None` for choice fields.
@@ -566,7 +590,14 @@ fn field_value(form: &Form, field: Field, focused: bool, width: usize) -> String
             };
             debug_assert!(field.is_text());
             if focused {
-                format!("{}▏", tail_fit(text, width.saturating_sub(1)))
+                // The cursor is drawn where it really is. If focus just moved here and no key
+                // has been pressed yet, the stored cursor belongs to another field, so show
+                // a fresh one (at the end of the text).
+                if form.cursor_field == field {
+                    form.cursor.render(text, width)
+                } else {
+                    Cursor::default().render(text, width)
+                }
             } else if text.is_empty() && matches!(field, Field::Date | Field::Time | Field::EndDate)
             {
                 "(none)".to_string()
@@ -1266,5 +1297,96 @@ mod tests {
         assert_eq!(data.repeat, item.repeat);
         assert_eq!(data.date, item.date);
         assert_eq!(data.editing.as_deref(), Some(item.id.as_str()));
+    }
+
+    /// A form on the title field with `title` already typed in.
+    fn title_form(title: &str) -> Form {
+        let mut form = Form::new_add(FormPrefs::default());
+        form.handle_key(key(KeyCode::Enter), today()); // Task
+        type_text(&mut form, title);
+        form
+    }
+
+    #[test]
+    fn arrows_edit_the_middle_of_the_title() {
+        let mut form = title_form("Buy mlk");
+        // Cursor is at the end; go back three characters to sit between "y " and "m".
+        for _ in 0..3 {
+            form.handle_key(key(KeyCode::Left), today());
+        }
+        form.handle_key(key(KeyCode::Char('i')), today());
+        assert_eq!(form.input.title, "Buy imlk");
+        // Backspace now removes the character *before* the cursor, in the middle of the text.
+        form.handle_key(key(KeyCode::Backspace), today());
+        assert_eq!(form.input.title, "Buy mlk");
+    }
+
+    #[test]
+    fn home_delete_and_end_work_on_the_title() {
+        let mut form = title_form("xBuy milk");
+        form.handle_key(key(KeyCode::Home), today());
+        form.handle_key(key(KeyCode::Delete), today());
+        assert_eq!(form.input.title, "Buy milk");
+        form.handle_key(key(KeyCode::End), today());
+        type_text(&mut form, "!");
+        assert_eq!(form.input.title, "Buy milk!");
+    }
+
+    #[test]
+    fn left_and_right_still_change_choice_fields() {
+        let mut form = title_form("x");
+        form.handle_key(key(KeyCode::Tab), today()); // -> priority
+        form.handle_key(key(KeyCode::Right), today());
+        assert_eq!(form.input.priority, Priority::High);
+        // The title was left alone.
+        assert_eq!(form.input.title, "x");
+    }
+
+    #[test]
+    fn each_field_starts_with_its_cursor_at_the_end() {
+        let mut form = title_form("Dentist");
+        form.handle_key(key(KeyCode::Home), today()); // title cursor at the start
+        focus_on(&mut form, Field::Location);
+        form.input.location = "Main St".into();
+        // First key on the new field: it goes at the end, not at the title's old position.
+        type_text(&mut form, "!");
+        assert_eq!(form.input.location, "Main St!");
+    }
+
+    #[test]
+    fn every_n_still_takes_digits_only_and_edits_in_the_middle() {
+        let mut form = task_form();
+        form.input.repeat = RepeatChoice::Custom;
+        focus_on(&mut form, Field::EveryN);
+        form.input.every_n = "13".into();
+        form.handle_key(key(KeyCode::Left), today());
+        type_text(&mut form, "x2");
+        assert_eq!(form.input.every_n, "123");
+    }
+
+    #[test]
+    fn ctrl_u_still_clears_and_ctrl_d_is_not_typed() {
+        let mut form = title_form("abc");
+        form.handle_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL),
+            today(),
+        );
+        assert_eq!(form.input.title, "abc");
+        form.handle_key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            today(),
+        );
+        assert_eq!(form.input.title, "");
+    }
+
+    #[test]
+    fn the_drawn_cursor_follows_the_edit_position() {
+        let mut form = title_form("abc");
+        let shown = |form: &Form| field_value(form, Field::Title, true, 20);
+        assert_eq!(shown(&form), "abc▏");
+        form.handle_key(key(KeyCode::Left), today());
+        assert_eq!(shown(&form), "ab▏c");
+        form.handle_key(key(KeyCode::Home), today());
+        assert_eq!(shown(&form), "▏abc");
     }
 }
